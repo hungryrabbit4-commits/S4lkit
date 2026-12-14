@@ -1,0 +1,123 @@
+name: Telescript iOS 13.5
+
+'on':
+  workflow_dispatch:
+    inputs:
+      cache:
+        description: Reuse Bazel compilation cache
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telescript-ios
+  cancel-in-progress: false
+
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 350
+    env:
+      UPSTREAM: 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
+      XCODE: '27.1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check Apple toolchain and disk
+        run: |
+          set -euo pipefail
+          df -h "$RUNNER_TEMP"
+          test "$(uname -m)" = arm64
+          sudo xcode-select -s "/Applications/Xcode_$XCODE.app/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          if ! xcrun metal -v; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun metal -v
+          fi
+
+      - name: Fetch pinned official sources
+        run: |
+          set -euo pipefail
+          git clone --branch release-13.5 --depth=1 --single-branch \
+            https://github.com/TelegramMessenger/Telegram-iOS.git "$RUNNER_TEMP/telegram"
+          cd "$RUNNER_TEMP/telegram"
+          test "$(git rev-parse HEAD)" = "$UPSTREAM"
+          git submodule update --init --recursive --depth=1 --jobs 4
+          df -h .
+
+      - name: Prepare standalone build and temporary build profile
+        working-directory: ${{ runner.temp }}/telegram
+        run: |
+          set -euo pipefail
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          python3 "$GITHUB_WORKSPACE/prepare.py"
+          git diff --stat
+
+      - name: Restore build cache
+        if: inputs.cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/bazel-cache
+          key: ios-${{ env.UPSTREAM }}-${{ env.XCODE }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ios-${{ env.UPSTREAM }}-${{ env.XCODE }}-
+
+      - name: Compile for iPhone
+        working-directory: ${{ runner.temp }}/telegram
+        env:
+          USE_CACHE: ${{ inputs.cache }}
+        run: |
+          set -euo pipefail
+          df -h .
+          cache_args=(--bazelUserRoot="$RUNNER_TEMP/bazel-output")
+          if [[ "$USE_CACHE" = true ]]; then
+            mkdir -p "$RUNNER_TEMP/bazel-cache"
+            cache_args+=("--cacheDir=$RUNNER_TEMP/bazel-cache")
+          fi
+          python3 -u build-system/Make/Make.py \
+            "${cache_args[@]}" build \
+            --configurationPath="$RUNNER_TEMP/ci-configuration.json" \
+            --codesigningInformationPath="$RUNNER_TEMP/ci-signing" \
+            --configuration=release_arm64 \
+            --buildNumber="$(( $(cat build_number_offset) + GITHUB_RUN_NUMBER ))" \
+            --enableParallelSwiftmoduleGeneration
+
+      - name: Verify and package IPA template
+        working-directory: ${{ runner.temp }}/telegram
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/verify.py" bazel-bin/Telegram/Telegram.ipa "$RUNNER_TEMP/Telescript-template.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Telescript-13.5-template
+          path: ${{ runner.temp }}/Telescript-template.ipa
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Check cache size
+        if: inputs.cache
+        id: size
+        run: |
+          size=$(du -sk "$RUNNER_TEMP/bazel-cache" | cut -f1)
+          echo "Bazel cache size in KiB: $size"
+          if (( size <= 4 * 1024 * 1024 )); then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save reusable compilation results
+        if: steps.size.outputs.save == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/bazel-cache
+          key: ios-${{ env.UPSTREAM }}-${{ env.XCODE }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Report remaining disk
+        if: always()
+        run: df -h "$RUNNER_TEMP"
