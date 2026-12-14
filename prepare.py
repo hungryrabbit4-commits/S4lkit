@@ -102,17 +102,20 @@ def prepare_build_profile(config, work):
     cert = Path("build-system/fake-codesigning/certs/Public.cer")
     team = config["team_id"]
     bundle = config["bundle_id"]
-    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
+    lifetime = datetime.timedelta(days=1)
     metadata = {
         "Version": 1,
         "UUID": str(uuid.uuid4()).upper(),
         "Name": "Telescript CI only",
         "AppIDName": "Telescript Test",
         "CreationDate": now,
-        "ExpirationDate": now + datetime.timedelta(days=1),
+        "ExpirationDate": now + lifetime,
+        "TimeToLive": lifetime.days,
         "Platform": ["iOS"],
         "ApplicationIdentifierPrefix": [team],
         "TeamIdentifier": [team],
+        "TeamName": "Telescript CI",
         "DeveloperCertificates": [cert.read_bytes()],
         "Entitlements": {
             "application-identifier": f"{team}.{bundle}",
@@ -138,7 +141,7 @@ def prepare_build_profile(config, work):
                         "-i", source.name, "-o", out], check=True)
     result = subprocess.check_output(["/usr/bin/openssl", "smime", "-inform", "der",
                                       "-verify", "-noverify", "-in", out])
-    if plistlib.loads(result)["Entitlements"] != metadata["Entitlements"]:
+    if plistlib.loads(result) != metadata:
         raise ValueError("Unexpected provisioning metadata")
 
 
