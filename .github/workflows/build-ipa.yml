@@ -22,6 +22,7 @@ jobs:
     env:
       UPSTREAM: 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
       XCODE: '27.1'
+      CACHE_VERSION: v2
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,8 +64,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/bazel-cache
-          key: ios-${{ env.UPSTREAM }}-${{ env.XCODE }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ios-${{ env.UPSTREAM }}-${{ env.XCODE }}-
+          key: ios-${{ env.CACHE_VERSION }}-${{ env.UPSTREAM }}-${{ env.XCODE }}-${{ hashFiles('prepare.py', 'telescript.patch') }}
+          restore-keys: |
+            ios-${{ env.CACHE_VERSION }}-${{ env.UPSTREAM }}-${{ env.XCODE }}-
 
       - name: Compile for iPhone
         working-directory: ${{ runner.temp }}/telegram
@@ -104,10 +106,15 @@ jobs:
         if: inputs.cache
         id: size
         run: |
+          set -euo pipefail
           size=$(du -sk "$RUNNER_TEMP/bazel-cache" | cut -f1)
           echo "Bazel cache size in KiB: $size"
-          if (( size <= 4 * 1024 * 1024 )); then
+          # Keep headroom below the repository's 10 GiB cache quota for archive metadata.
+          if (( size <= 9 * 1024 * 1024 )); then
             echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "save=false" >> "$GITHUB_OUTPUT"
+            echo "Bazel cache is larger than the safe 9 GiB upload limit, so it will not be saved."
           fi
 
       - name: Save reusable compilation results
@@ -116,7 +123,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/bazel-cache
-          key: ios-${{ env.UPSTREAM }}-${{ env.XCODE }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ios-${{ env.CACHE_VERSION }}-${{ env.UPSTREAM }}-${{ env.XCODE }}-${{ hashFiles('prepare.py', 'telescript.patch') }}
 
       - name: Report remaining disk
         if: always()
