@@ -20225,15 +20225,3 @@ index 00000000..87f758ec
 +    }
 +}
 
-diff --git a/submodules/SettingsUI/BUILD b/submodules/SettingsUI/BUILD
-index 026ef03b..e7c0d0ba 100644
---- a/submodules/SettingsUI/BUILD
-+++ b/submodules/SettingsUI/BUILD
-@@ -8,6 +8,7 @@ swift_library(
-     srcs = glob([
- 		"Sources/**/*.swift",
-     ]),
-+    sdk_frameworks = ["SwiftUI"],
-     copts = [
-         "-warnings-as-errors",
-     ],
