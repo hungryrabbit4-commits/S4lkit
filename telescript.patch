@@ -19748,7 +19748,7 @@ HcmV?d00001
 
 diff --git a/submodules/SettingsUI/Sources/TelescriptSettingsScreen.swift b/submodules/SettingsUI/Sources/TelescriptSettingsScreen.swift
 new file mode 100644
-index 00000000..b8fd7e9a
+index 00000000..82aa07a7
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/TelescriptSettingsScreen.swift
 @@ -0,0 +1,317 @@
@@ -19777,7 +19777,7 @@ index 00000000..b8fd7e9a
 +    model.close = { [weak host] in
 +        host?.dismiss(animated: true)
 +    }
-+    model.reply = { [weak host, weak navigation, weak chat] entry in
++    model.reply = { [weak model, weak host, weak navigation, weak chat] entry in
 +        guard let version = entry.deleted else {
 +            return
 +        }
