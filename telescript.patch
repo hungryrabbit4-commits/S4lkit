@@ -19748,10 +19748,10 @@ HcmV?d00001
 
 diff --git a/submodules/SettingsUI/Sources/TelescriptSettingsScreen.swift b/submodules/SettingsUI/Sources/TelescriptSettingsScreen.swift
 new file mode 100644
-index 00000000..82aa07a7
+index 00000000..dce21db9
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/TelescriptSettingsScreen.swift
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,326 @@
 +import Foundation
 +import UIKit
 +import SwiftUI
@@ -19831,6 +19831,7 @@ index 00000000..82aa07a7
 +    @Published var settings = TelescriptSettings()
 +    @Published var entries: [TelescriptHistory] = []
 +    @Published var loaded = false
++    @Published private(set) var pendingWrites = 0
 +    @Published var unavailable = false
 +    var close: (() -> Void)?
 +    var reply: ((TelescriptHistory) -> Void)?
@@ -19851,10 +19852,17 @@ index 00000000..82aa07a7
 +        self.subscriptions.dispose()
 +    }
 +
++    func save() {
++        self.pendingWrites += 1
++        self.settings.save(self.account) { [weak self] in
++            self?.pendingWrites -= 1
++        }
++    }
++
 +    func toggle(_ key: WritableKeyPath<TelescriptSettings, Bool>) -> Binding<Bool> {
 +        return Binding(get: { self.settings[keyPath: key] }, set: { value in
 +            self.settings[keyPath: key] = value
-+            self.settings.save(self.account)
++            self.save()
 +        })
 +    }
 +}
@@ -19882,6 +19890,7 @@ index 00000000..82aa07a7
 +            .toolbar {
 +                ToolbarItem(placement: .confirmationAction) {
 +                    Button("Готово") { model.close?() }
++                        .disabled(model.pendingWrites > 0)
 +                }
 +            }
 +        }
@@ -19909,7 +19918,7 @@ index 00000000..82aa07a7
 +            } header: {
 +                Text("Сообщения")
 +            } footer: {
-+                Text("После включения на этом устройстве сохраняются тексты и подписи до удаления или правки. До 250 сообщений и 15 правок на каждое. Отключение останавливает запись. Чтобы удалить копии, очисти историю.")
++                Text("Тексты и подписи сохраняются на этом устройстве. Время удаления показывает, когда приложение получило событие. Нажми на запись в чате, чтобы посмотреть версии. До 250 сообщений и 15 правок на каждое. Отключение скрывает записи в чате и останавливает сохранение. Копии можно удалить кнопкой «Очистить историю».")
 +            }
 +
 +            Section {
@@ -19956,8 +19965,8 @@ index 00000000..82aa07a7
 +    @State var number: String
 +    @Environment(\.dismiss) private var dismiss
 +
-+    private var value: Int? {
-+        guard let n = Int(number), (0 ... 1_000_000).contains(n) else {
++    private var value: Int32? {
++        guard let n = Int32(number), (0 ... 1_000_000).contains(n) else {
 +            return nil
 +        }
 +        return n
@@ -19983,7 +19992,7 @@ index 00000000..82aa07a7
 +                    Button("Сохранить") {
 +                        if let value {
 +                            model.settings.stars = value
-+                            model.settings.save(model.account)
++                            model.save()
 +                            dismiss()
 +                        }
 +                    }.disabled(value == nil)
@@ -20032,7 +20041,7 @@ index 00000000..82aa07a7
 +            ForEach(results, id: \.messageId) { entry in
 +                Section {
 +                    if let deleted = entry.deleted, filter != 2 {
-+                        version(deleted, title: "Удалено", icon: "trash", color: .red)
++                        version(deleted, title: "Удалено · замечено на устройстве", icon: "trash", color: .red)
 +                        Button {
 +                            model.reply?(entry)
 +                        } label: {
@@ -20071,10 +20080,10 @@ index 00000000..82aa07a7
 +}
 diff --git a/submodules/TelegramCore/Sources/TelescriptHistory.swift b/submodules/TelegramCore/Sources/TelescriptHistory.swift
 new file mode 100644
-index 00000000..87f758ec
+index 00000000..1edf1762
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/TelescriptHistory.swift
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,208 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -20083,9 +20092,21 @@ index 00000000..87f758ec
 +    public var keepDeleted = false
 +    public var keepEdits = false
 +    public var showLocalStars = false
-+    public var stars = 100_000
++    // Postbox's keyed Int encoder writes Int32 in release builds and asserts in debug.
++    public var stars: Int32 = 100_000
 +
 +    public init() {}
++
++    public init(from decoder: Decoder) throws {
++        let values = try decoder.container(keyedBy: CodingKeys.self)
++        // A missing or incompatible field must not reset the other switches.
++        self.keepDeleted = (try? values.decode(Bool.self, forKey: .keepDeleted)) ?? false
++        self.keepEdits = (try? values.decode(Bool.self, forKey: .keepEdits)) ?? false
++        self.showLocalStars = (try? values.decode(Bool.self, forKey: .showLocalStars)) ?? false
++        if let stars = try? values.decode(Int32.self, forKey: .stars), (0 ... 1_000_000).contains(stars) {
++            self.stars = stars
++        }
++    }
 +
 +    private static let key = applicationSpecificPreferencesKey(13_505)
 +
@@ -20099,10 +20120,14 @@ index 00000000..87f758ec
 +        |> distinctUntilChanged
 +    }
 +
-+    public func save(_ account: Account) {
-+        let _ = account.postbox.transaction { transaction -> Void in
-+            transaction.setPreferencesEntry(key: Self.key, value: PreferencesEntry(self))
-+        }.startStandalone()
++    func write(_ transaction: Transaction) {
++        transaction.setPreferencesEntry(key: Self.key, value: PreferencesEntry(self))
++    }
++
++    public func save(_ account: Account, completed: @escaping () -> Void) {
++        let _ = (account.postbox.transaction { transaction -> Void in
++            self.write(transaction)
++        } |> deliverOnMainQueue).startStandalone(completed: completed)
 +    }
 +
 +    public static func displayStars(account: Account, context: StarsContext) -> Signal<StarsContext.State?, NoError> {
@@ -20120,8 +20145,8 @@ index 00000000..87f758ec
 +    }
 +}
 +
-+public struct TelescriptHistory: Codable {
-+    public struct Version: Codable {
++public struct TelescriptHistory: Codable, Equatable {
++    public struct Version: Codable, Equatable {
 +        public let text: String
 +        public let time: Int32
 +    }
@@ -20134,17 +20159,54 @@ index 00000000..87f758ec
 +    public private(set) var edits: [Version] = []
 +    public private(set) var deleted: Version?
 +
-+    private static let collection = applicationSpecificOrderedItemListCollectionId(13_505)
++    static let collection = applicationSpecificOrderedItemListCollectionId(13_505)
 +
-+    public static func observe(_ account: Account) -> Signal<[Self], NoError> {
++    public static func observe(_ account: Account, peerId: PeerId? = nil) -> Signal<[Self], NoError> {
++        // The archive key is "<peer>/<message>". Avoid decoding other chats' text on each update.
++        let prefix = peerId.map { Data("\($0.toInt64())/".utf8) }
 +        let key = PostboxViewKey.orderedItemList(id: collection)
 +        return account.postbox.combinedView(keys: [key])
 +        |> map { view -> [Self] in
 +            guard let list = view.views[key] as? OrderedItemListView else {
 +                return []
 +            }
-+            return list.items.compactMap { $0.contents.get(Self.self) }
++            return list.items.compactMap { item -> Self? in
++                if let prefix, !item.id.makeData().starts(with: prefix) {
++                    return nil
++                }
++                return item.contents.get(Self.self)
++            }
 +        }
++        |> distinctUntilChanged
++    }
++
++    func visible(in peerId: PeerId, threadId: Int64?, settings: TelescriptSettings) -> Self? {
++        guard messageId.peerId == peerId, messageId.namespace == Namespaces.Message.Cloud,
++              threadId == nil || threadId == self.threadId else {
++            return nil
++        }
++        var result = self
++        if !settings.keepEdits {
++            result.edits.removeAll()
++        }
++        if deleted != nil {
++            return settings.keepDeleted ? result : nil
++        }
++        return result.edits.isEmpty ? nil : result
++    }
++
++    public static func inlineHistory(_ account: Account, peerId: PeerId, threadId: Int64?) -> Signal<[Self], NoError> {
++        return TelescriptSettings.observe(account)
++        |> mapToSignal { settings -> Signal<[Self], NoError> in
++            guard settings.keepDeleted || settings.keepEdits else {
++                return .single([])
++            }
++            return observe(account, peerId: peerId)
++            |> map { records in
++                records.compactMap { $0.visible(in: peerId, threadId: threadId, settings: settings) }
++            }
++        }
++        |> distinctUntilChanged
 +    }
 +
 +    public static func clear(_ account: Account) {
@@ -20197,6 +20259,10 @@ index 00000000..87f758ec
 +              let peer = message.peers[id.peerId], !peer.isCopyProtectionEnabled else {
 +            return
 +        }
++        if let user = transaction.getPeerCachedData(peerId: id.peerId) as? CachedUserData,
++           user.flags.contains(.copyProtectionEnabled) || user.flags.contains(.myCopyProtectionEnabled) {
++            return
++        }
 +        let key = MemoryBuffer(data: Data("\(id.peerId.toInt64())/\(id.id)".utf8))
 +        let existing = transaction.getOrderedItemListItem(collectionId: collection, itemId: key)
 +        var entry = existing?.contents.get(Self.self) ?? Self(
@@ -20214,6 +20280,8 @@ index 00000000..87f758ec
 +                entry.edits.removeFirst()
 +            }
 +        } else {
++            // Replayed updates must not move the first observed deletion time.
++            guard entry.deleted == nil else { return }
 +            entry.deleted = Version(text: message.text, time: now)
 +        }
 +        if let contents = CodableEntry(entry) {
@@ -20224,4 +20292,623 @@ index 00000000..87f758ec
 +        }
 +    }
 +}
-
+diff --git a/submodules/TelegramCore/Tests/TelescriptHistoryTests.swift b/submodules/TelegramCore/Tests/TelescriptHistoryTests.swift
+new file mode 100644
+index 00000000..2e92d70c
+--- /dev/null
++++ b/submodules/TelegramCore/Tests/TelescriptHistoryTests.swift
+@@ -0,0 +1,85 @@
++import XCTest
++import Postbox
++@testable import TelegramCore
++
++final class TelescriptHistoryTests: XCTestCase {
++    func testPreferencesSurviveSerializationAndANewTransaction() throws {
++        let fixture = try StateSyncFixture(name: "telescript-preferences")
++        defer { XCTAssertTrue(fixture.close()) }
++        for mask in 0 ..< 8 {
++            var settings = TelescriptSettings()
++            settings.keepDeleted = mask & 1 != 0
++            settings.keepEdits = mask & 2 != 0
++            settings.showLocalStars = mask & 4 != 0
++            settings.stars = mask == 0 ? 0 : 1_000_000
++            let bytes = try XCTUnwrap(PreferencesEntry(settings)).data
++            XCTAssertEqual(PreferencesEntry(data: bytes).get(TelescriptSettings.self), settings)
++            fixture.transaction { [settings] transaction in settings.write(transaction) }
++            XCTAssertEqual(fixture.transaction { TelescriptSettings.read($0) }, settings)
++        }
++    }
++
++    func testIncompatibleStarsDoNotDiscardToggles() throws {
++        struct Partial: Encodable {
++            let keepDeleted = true
++            let stars = "unknown"
++            let keepEdits = true
++        }
++        let entry = try XCTUnwrap(PreferencesEntry(Partial()))
++        let settings = try XCTUnwrap(entry.get(TelescriptSettings.self))
++        XCTAssertTrue(settings.keepDeleted)
++        XCTAssertTrue(settings.keepEdits)
++        XCTAssertFalse(settings.showLocalStars)
++        XCTAssertEqual(settings.stars, 100_000)
++    }
++
++    func testEditThenDeletionKeepsOnlyTheLocalCopy() throws {
++        let fixture = try StateSyncFixture(name: "telescript-history")
++        defer { XCTAssertTrue(fixture.close()) }
++        let peer = StateSyncFixture.userPeerId(123)
++        fixture.seedPeers([StateSyncFixture.makeUser(id: peer, firstName: "Alice")])
++        let id = MessageId(peerId: peer, namespace: Namespaces.Message.Cloud, id: 10)
++        fixture.storeMessage(peerId: peer, id: id.id, timestamp: 100, authorId: peer, text: "before")
++        let next = StoreMessage(id: id, customStableId: nil, globallyUniqueId: nil, groupingKey: nil,
++            threadId: nil, timestamp: 100, flags: [.Incoming], tags: [], globalTags: [], localTags: [],
++            forwardInfo: nil, authorId: peer, text: "after",
++            attributes: [EditedMessageAttribute(date: 120, isHidden: false)], media: [])
++        fixture.transaction { transaction in
++            TelescriptHistory.deleted([id], transaction: transaction)
++            XCTAssertTrue(transaction.getOrderedListItems(collectionId: TelescriptHistory.collection).isEmpty)
++            var settings = TelescriptSettings()
++            settings.keepDeleted = true
++            settings.keepEdits = true
++            settings.write(transaction)
++            transaction.updateMessage(id, update: { previous in
++                TelescriptHistory.edited(previous, to: next, transaction: transaction)
++                return .update(next)
++            })
++        }
++        XCTAssertEqual(fixture.message(id)?.text, "after")
++        fixture.transaction { transaction in
++            TelescriptHistory.deleted([id, id], transaction: transaction)
++            transaction.deleteMessages([id], forEachMedia: nil)
++        }
++        XCTAssertNil(fixture.message(id))
++        let records = try XCTUnwrap(fixture.transaction { transaction in
++            transaction.getOrderedListItems(collectionId: TelescriptHistory.collection).compactMap {
++                $0.contents.get(TelescriptHistory.self)
++            }
++        })
++        XCTAssertEqual(records.count, 1)
++        let record = try XCTUnwrap(records.first)
++        XCTAssertEqual(record.sentAt, 100)
++        XCTAssertEqual(record.deleted?.text, "after")
++        XCTAssertEqual(record.edits.map(\.text), ["before"])
++        XCTAssertEqual(record.edits.first?.time, 120)
++        var settings = TelescriptSettings()
++        XCTAssertNil(record.visible(in: peer, threadId: nil, settings: settings))
++        settings.keepDeleted = true
++        XCTAssertEqual(record.visible(in: peer, threadId: nil, settings: settings)?.edits.count, 0)
++        settings.keepEdits = true
++        XCTAssertEqual(record.visible(in: peer, threadId: nil, settings: settings), record)
++        XCTAssertNil(record.visible(in: peer, threadId: 42, settings: settings))
++        XCTAssertNil(record.visible(in: StateSyncFixture.userPeerId(124), threadId: nil, settings: settings))
++    }
++}
+diff --git a/submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift b/submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift
+index f703e613..70c8db99 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift
+@@ -61,12 +61,35 @@ public enum ChatInfoData: Equatable {
+     case newThreadInfo
+ }
+ 
++// Local-only rows never become messages, read markers, or selectable chat content.
++public struct TelescriptRow: Equatable {
++    public let record: TelescriptHistory
++    public let page: Int
++    public let advance: () -> Void
++
++    public init(record: TelescriptHistory, page: Int, advance: @escaping () -> Void) {
++        self.record = record
++        self.page = page
++        self.advance = advance
++    }
++
++    public static func == (lhs: Self, rhs: Self) -> Bool {
++        return lhs.record == rhs.record && lhs.page == rhs.page
++    }
++}
++
+ public enum ChatHistoryEntry: Identifiable, Comparable {
+     case MessageEntry(EngineRawMessage, ChatPresentationData, Bool, EngineMessageHistoryEntryLocation?, ChatHistoryMessageSelection, ChatMessageEntryAttributes)
+     case MessageGroupEntry(Int64, [(EngineRawMessage, Bool, ChatHistoryMessageSelection, ChatMessageEntryAttributes, EngineMessageHistoryEntryLocation?)], ChatPresentationData)
+     case UnreadEntry(EngineMessage.Index, ChatPresentationData)
+     case ReplyCountEntry(EngineMessage.Index, Bool, Int, ChatPresentationData)
+     case ChatInfoEntry(ChatInfoData, ChatPresentationData)
++    case TelescriptEntry(EngineMessage.Index, TelescriptRow, ChatPresentationData)
++
++    public var isTelescript: Bool {
++        if case .TelescriptEntry = self { return true }
++        return false
++    }
+     
+     public var stableId: UInt64 {
+         switch self {
+@@ -90,6 +113,9 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+             return UInt64(4) << 40
+         case .ReplyCountEntry:
+             return UInt64(5) << 40
++        case let .TelescriptEntry(_, row, _):
++            // The signal is scoped to one peer and the Cloud namespace.
++            return (UInt64(8) << 40) | UInt64(UInt32(bitPattern: row.record.messageId.id))
+         case let .ChatInfoEntry(infoData, _):
+             switch infoData {
+             case .newThreadInfo:
+@@ -106,7 +132,7 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+             return message.index
+         case let .MessageGroupEntry(_, messages, _):
+             return messages[messages.count - 1].0.index
+-        case let .UnreadEntry(index, _):
++        case let .TelescriptEntry(index, _, _), let .UnreadEntry(index, _):
+             return index
+         case let .ReplyCountEntry(index, _, _, _):
+             return index
+@@ -126,7 +152,7 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+                 return message.index
+             case let .MessageGroupEntry(_, messages, _):
+                 return messages[0].0.index
+-            case let .UnreadEntry(index, _):
++            case let .TelescriptEntry(index, _, _), let .UnreadEntry(index, _):
+                 return index
+             case let .ReplyCountEntry(index, _, _, _):
+                 return index
+@@ -291,6 +317,11 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+                 } else {
+                     return false
+                 }
++            case let .TelescriptEntry(index, row, presentation):
++                guard case let .TelescriptEntry(otherIndex, otherRow, otherPresentation) = rhs else {
++                    return false
++                }
++                return index == otherIndex && row == otherRow && presentation === otherPresentation
+             case let .UnreadEntry(lhsIndex, lhsPresentationData):
+                 if case let .UnreadEntry(rhsIndex, rhsPresentationData) = rhs, lhsIndex == rhsIndex, lhsPresentationData === rhsPresentationData {
+                     return true
+@@ -316,6 +347,9 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+         let lhsIndex = lhs.index
+         let rhsIndex = rhs.index
+         if lhsIndex == rhsIndex {
++            if lhs.isTelescript != rhs.isTelescript {
++                return rhs.isTelescript
++            }
+             return lhs.stableId < rhs.stableId
+         } else {
+             return lhsIndex < rhsIndex
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageItemImpl/Sources/ChatReplyCountItem.swift b/submodules/TelegramUI/Components/Chat/ChatMessageItemImpl/Sources/ChatReplyCountItem.swift
+index 4355105a..e5577a2e 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageItemImpl/Sources/ChatReplyCountItem.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageItemImpl/Sources/ChatReplyCountItem.swift
+@@ -10,11 +10,49 @@ import WallpaperBackgroundNode
+ import ChatControllerInteraction
+ import ChatMessageItem
+ import ChatMessageItemCommon
++import ChatHistoryEntry
+ import StaticGlassBackground
+ 
+ private let titleFont = UIFont.systemFont(ofSize: 13.0)
+ 
++private extension TelescriptRow {
++    func label(color: UIColor) -> NSAttributedString {
++        let versions = (record.deleted.map { [$0] } ?? []) + Array(record.edits.reversed())
++        let slot = max(0, page - 1)
++        guard versions.indices.contains(slot) else { return NSAttributedString(string: "") }
++        let version = versions[slot]
++        let deleted = record.deleted != nil && slot == 0
++        let date = Date(timeIntervalSince1970: TimeInterval(version.time))
++        let time = date.formatted(date: .abbreviated, time: .standard)
++        let title = deleted ? "Удалено · замечено \(time)" : "До правки · \(time)"
++        let author = record.author.replacingOccurrences(of: "\n", with: " ").prefix(48)
++        let result = NSMutableAttributedString()
++        if !deleted, let deletion = record.deleted {
++            let observed = Date(timeIntervalSince1970: TimeInterval(deletion.time)).formatted(date: .abbreviated, time: .standard)
++            result.append(NSAttributedString(string: "Удалено · замечено \(observed)\n", font: Font.medium(12.0), textColor: color))
++        }
++        result.append(NSAttributedString(string: "\(title)\n\(author)", font: Font.semibold(13.0), textColor: color))
++        let preview = version.text.prefix(160)
++        let body: String
++        if page == 0 {
++            body = preview.split(whereSeparator: { $0.isNewline }).joined(separator: " ") + (preview.endIndex < version.text.endIndex ? "…" : "")
++        } else {
++            body = version.text
++        }
++        result.append(NSAttributedString(string: "\n\(body)", font: Font.regular(15.0), textColor: color))
++        let action: String
++        if page == 0 {
++            action = versions.count == 1 ? "Развернуть" : "Посмотреть версии · \(versions.count)"
++        } else {
++            action = "\(page) из \(versions.count) · " + (page == versions.count ? "Свернуть" : "Раньше ›")
++        }
++        result.append(NSAttributedString(string: "\n\(action)", font: Font.medium(12.0), textColor: color))
++        return result
++    }
++}
++
+ public class ChatReplyCountItem: ListViewItem, ChatHistoryItemWithHeaders {
++    fileprivate let telescript: TelescriptRow?
+     public let index: EngineMessage.Index
+     public let isComments: Bool
+     public let count: Int
+@@ -32,7 +70,8 @@ public class ChatReplyCountItem: ListViewItem, ChatHistoryItemWithHeaders {
+         return AnyEquatable(ChatHistoryItemNeighbor.replyCount(dateHeaderId: self.header.id))
+     }
+ 
+-    public init(index: EngineMessage.Index, isComments: Bool, count: Int, presentationData: ChatPresentationData, context: AccountContext, controllerInteraction: ChatControllerInteraction) {
++    public init(index: EngineMessage.Index, isComments: Bool, count: Int, presentationData: ChatPresentationData, context: AccountContext, controllerInteraction: ChatControllerInteraction, telescript: TelescriptRow? = nil) {
++        self.telescript = telescript
+         self.index = index
+         self.isComments = isComments
+         self.count = count
+@@ -105,6 +144,12 @@ public class ChatReplyCountItemNode: ListViewItemNode {
+         self.canBeUsedAsScrollToItemAnchor = false
+     }
+     
++    @objc private func showVersion(_ recognizer: ListViewTapGestureRecognizer) {
++        if recognizer.state == .ended {
++            self.item?.telescript?.advance()
++        }
++    }
++
+     override public func animateInsertion(_ currentTimestamp: Double, duration: Double, options: ListViewItemAnimationOptions) {
+         super.animateInsertion(currentTimestamp, duration: duration, options: options)
+         
+@@ -141,11 +186,14 @@ public class ChatReplyCountItemNode: ListViewItemNode {
+             let isBubbleless = !item.presentationData.chatBubbleCorners.bubbleMode
+             let textColor = isBubbleless ? item.presentationData.theme.theme.list.itemPrimaryTextColor : serviceMessageColorComponents(theme: item.presentationData.theme.theme, wallpaper: item.presentationData.theme.wallpaper).primaryText
+             
+-            let attributedString = NSAttributedString(string: text, font: Font.regular(13.0), textColor: textColor)
++            let attributedString = item.telescript?.label(color: textColor) ?? NSAttributedString(string: text, font: Font.regular(13.0), textColor: textColor)
+             
+-            let (labelLayout, apply) = makeLabelLayout(TextNodeLayoutArguments(attributedString: attributedString, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: params.width - 32.0, height: CGFloat.greatestFiniteMagnitude), alignment: .center, cutout: nil, insets: UIEdgeInsets()))
++            let isHistory = item.telescript != nil
++            let maxLines = item.telescript?.page == 0 ? 12 : 0
++            let width = isHistory ? max(1.0, min(390.0, params.width - params.leftInset - params.rightInset - 52.0)) : params.width - 32.0
++            let (labelLayout, apply) = makeLabelLayout(TextNodeLayoutArguments(attributedString: attributedString, backgroundColor: nil, maximumNumberOfLines: maxLines, truncationType: .end, constrainedSize: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude), alignment: isHistory ? .natural : .center, cutout: nil, insets: UIEdgeInsets()))
+             
+-            var labelRects = labelLayout.linesRects()
++            var labelRects: [CGRect] = isHistory ? [] : labelLayout.linesRects()
+             if labelRects.count > 1 {
+                 let sortedIndices = (0 ..< labelRects.count).sorted(by: { labelRects[$0].width > labelRects[$1].width })
+                 for i in 0 ..< sortedIndices.count {
+@@ -166,10 +214,18 @@ public class ChatReplyCountItemNode: ListViewItemNode {
+                 labelRects[i].origin.x = floor((labelLayout.size.width - labelRects[i].width) / 2.0)
+             }
+             
+-            let backgroundSize = CGSize(width: labelLayout.size.width + 8.0 + 8.0, height: labelLayout.size.height + 4.0)
++            let backgroundSize = CGSize(width: labelLayout.size.width + 16.0, height: labelLayout.size.height + (isHistory ? 18.0 : 4.0))
+             
+             return (ListViewItemNodeLayout(contentSize: CGSize(width: params.width, height: backgroundSize.height), insets: UIEdgeInsets(top: 6.0 + (dateAtBottom ? layoutConstants.timestampHeaderHeight : 0.0), left: 0.0, bottom: 5.0, right: 0.0)), { [weak self] in
+                 if let strongSelf = self {
++                    if isHistory && strongSelf.item == nil {
++                        strongSelf.view.addGestureRecognizer(ListViewTapGestureRecognizer(target: strongSelf, action: #selector(ChatReplyCountItemNode.showVersion(_:))))
++                        strongSelf.view.isAccessibilityElement = true
++                        strongSelf.view.accessibilityTraits = .button
++                    }
++                    if isHistory {
++                        strongSelf.view.accessibilityLabel = attributedString.string
++                    }
+                     strongSelf.item = item
+                     strongSelf.theme = item.presentationData.theme
+                     
+@@ -188,13 +244,14 @@ public class ChatReplyCountItemNode: ListViewItemNode {
+ 
+                     strongSelf.backgroundColorNode.backgroundColor = selectDateFillStaticColor(theme: item.presentationData.theme.theme, wallpaper: item.presentationData.theme.wallpaper)
+ 
+-                    let baseBackgroundFrame = CGRect(origin: CGPoint(x: labelFrame.minX - 6.0, y: labelFrame.minY - 2.0), size: CGSize(width: labelFrame.width + 6.0 * 2.0, height: labelFrame.height + 2.0 * 2.0))
++                    let baseBackgroundFrame = labelFrame.insetBy(dx: isHistory ? -10.0 : -6.0, dy: isHistory ? -8.0 : -2.0)
++                    let radius: CGFloat = isHistory ? 12.0 : baseBackgroundFrame.height / 2.0
+ 
+                     if let backgroundNode = strongSelf.backgroundNode {
+                         backgroundNode.frame = baseBackgroundFrame
+ 
+                         backgroundNode.clipsToBounds = true
+-                        backgroundNode.cornerRadius = baseBackgroundFrame.height / 2.0
++                        backgroundNode.cornerRadius = radius
+ 
+                         if let (rect, size) = strongSelf.absoluteRect {
+                             strongSelf.updateAbsoluteRect(rect, within: size)
+@@ -215,7 +272,7 @@ public class ChatReplyCountItemNode: ListViewItemNode {
+                             strongSelf.view.insertSubview(glassPillView, belowSubview: strongSelf.labelNode.view)
+                         }
+                         glassPillView.frame = baseBackgroundFrame
+-                        glassPillView.update(size: baseBackgroundFrame.size, cornerRadius: baseBackgroundFrame.height * 0.5, isDark: item.presentationData.theme.theme.overallDarkAppearance, tint: .panel)
++                        glassPillView.update(size: baseBackgroundFrame.size, cornerRadius: radius, isDark: item.presentationData.theme.theme.overallDarkAppearance, tint: .panel)
+                     } else if let glassPillView = strongSelf.glassPillView {
+                         strongSelf.glassPillView = nil
+                         glassPillView.removeFromSuperview()
+diff --git a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
+index 0a9ca111..18dae26f 100644
+--- a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
++++ b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
+@@ -61,6 +61,75 @@ func isUndisplayedForumTopicRoot(_ message: Message, location: ChatLocation, add
+     return false
+ }
+ 
++struct TelescriptSelection: Equatable {
++    let id: MessageId
++    let page: Int
++}
++
++// Merge into the display list only. Never put archived ids into the Postbox history,
++// the read-state pipeline or a real message's attributes.
++private func insertTelescriptRows(
++    _ rows: [TelescriptRow], into entries: inout [ChatHistoryEntry],
++    view: MessageHistoryView, presentationData: ChatPresentationData,
++    pendingRemovedMessages: Set<MessageId>
++) {
++    guard !rows.isEmpty, !view.isLoading, view.tag == nil else { return }
++    let lowerBounded = view.earlierId != nil || view.holeEarlier
++    let upperBounded = view.laterId != nil || view.holeLater
++    if view.entries.isEmpty && (lowerBounded || upperBounded) { return }
++
++    let present = Set(view.entries.map { $0.message.id })
++    var anchors: [MessageId: MessageIndex] = [:]
++    for entry in entries {
++        switch entry {
++        case let .MessageEntry(message, _, _, _, _, _):
++            if !message.isCopyProtected() {
++                anchors[message.id] = message.index
++            }
++        case let .MessageGroupEntry(_, messages, _):
++            for (message, _, _, _, _) in messages where !message.isCopyProtected() {
++                anchors[message.id] = entry.index
++            }
++        default:
++            break
++        }
++    }
++
++    var additions: [ChatHistoryEntry] = []
++    for row in rows {
++        let record = row.record
++        let id = record.messageId
++        guard !pendingRemovedMessages.contains(id) else { continue }
++        let index: MessageIndex
++        if record.deleted != nil {
++            // Ordered-list and history views can arrive in either order for the same delete.
++            guard !present.contains(id), anchors[id] == nil else { continue }
++            index = MessageIndex(id: id, timestamp: record.sentAt)
++            if lowerBounded, let first = view.entries.first, index < first.index { continue }
++            if upperBounded, let last = view.entries.last, index > last.index { continue }
++        } else {
++            guard let anchor = anchors[id], present.contains(id) else { continue }
++            index = anchor
++        }
++        additions.append(.TelescriptEntry(index, row, presentationData))
++    }
++    guard !additions.isEmpty else { return }
++    // Leave the relative order of service entries, albums and sponsored items intact.
++    additions.sort()
++    var result: [ChatHistoryEntry] = []
++    result.reserveCapacity(entries.count + additions.count)
++    var offset = 0
++    for entry in entries {
++        while offset < additions.count && additions[offset] < entry {
++            result.append(additions[offset])
++            offset += 1
++        }
++        result.append(entry)
++    }
++    result.append(contentsOf: additions.dropFirst(offset))
++    entries = result
++}
++
+ func chatHistoryEntriesForView(
+     currentState: ChatHistoryEntriesForViewState,
+     context: AccountContext,
+@@ -80,6 +149,7 @@ func chatHistoryEntriesForView(
+     skipViewOnceMedia: Bool,
+     pendingUnpinnedAllMessages: Bool,
+     pendingRemovedMessages: Set<MessageId>,
++    telescriptRows: [TelescriptRow],
+     associatedData: ChatMessageItemAssociatedData,
+     updatingMedia: [MessageId: ChatUpdatingMessageMedia],
+     customChannelDiscussionReadState: MessageId?,
+@@ -783,6 +853,9 @@ func chatHistoryEntriesForView(
+             }
+         }
+     }
++    if !associatedData.isCopyProtectionEnabled {
++        insertTelescriptRows(telescriptRows, into: &entries, view: view, presentationData: presentationData, pendingRemovedMessages: pendingRemovedMessages)
++    }
+     if addBotForumHeader {
+         if let subject, case .pinnedMessages = subject {
+         } else {
+diff --git a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
+index 8ca5944c..045572f1 100644
+--- a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
++++ b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
+@@ -90,6 +90,9 @@ enum ChatHistoryViewUpdate {
+ struct ChatHistoryView {
+     let originalView: MessageHistoryView
+     let filteredEntries: [ChatHistoryEntry]
++    var isEmptyIncludingLocalHistory: Bool {
++        return originalView.entries.isEmpty && !filteredEntries.contains(where: { $0.isTelescript })
++    }
+     let associatedData: ChatMessageItemAssociatedData
+     let lastHeaderId: Int64
+     let id: Int32
+@@ -180,18 +183,23 @@ struct ChatHistoryListViewTransition {
+ }
+ 
+ private func maxMessageIndexForEntries(_ view: ChatHistoryView, indexRange: (Int, Int)) -> (incoming: MessageIndex?, overall: MessageIndex?) {
++    let entries = view.filteredEntries
++    if entries.indices.contains(indexRange.0), entries.indices.contains(indexRange.1),
++       indexRange.0 <= indexRange.1, entries[indexRange.0 ... indexRange.1].allSatisfy({ $0.isTelescript }) {
++        return (nil, nil)
++    }
+     var incoming: MessageIndex?
+     var overall: MessageIndex?
+     var nextLowestIndex: MessageIndex?
+     if indexRange.0 >= 0 && indexRange.0 < view.filteredEntries.count {
+         if indexRange.0 > 0 {
+-            nextLowestIndex = view.filteredEntries[indexRange.0 - 1].index
++            nextLowestIndex = entries.prefix(indexRange.0).last(where: { !$0.isTelescript })?.index
+         }
+     }
+     var nextHighestIndex: MessageIndex?
+     if indexRange.1 >= 0 && indexRange.1 < view.filteredEntries.count {
+         if indexRange.1 < view.filteredEntries.count - 1 {
+-            nextHighestIndex = view.filteredEntries[indexRange.1 + 1].index
++            nextHighestIndex = entries.dropFirst(indexRange.1 + 1).first(where: { !$0.isTelescript })?.index
+         }
+     }
+     for i in (0 ..< view.originalView.entries.count).reversed() {
+@@ -278,6 +286,9 @@ private func mappedInsertEntries(context: AccountContext, chatLocation: ChatLoca
+                         item = ListMessageItem(presentationData: presentationData, systemStyle: systemStyle, context: context, chatLocation: chatLocation, interaction: ListMessageItemInteraction(controllerInteraction: controllerInteraction), message: messages[0].0, selection: .none, displayHeader: false)
+                 }
+                 return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
++            case let .TelescriptEntry(index, row, presentationData):
++                let item = ChatReplyCountItem(index: index, isComments: false, count: 0, presentationData: presentationData, context: context, controllerInteraction: controllerInteraction, telescript: row)
++                return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
+             case let .UnreadEntry(_, presentationData):
+                 return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatUnreadItem(index: entry.entry.index, presentationData: presentationData, controllerInteraction: controllerInteraction, context: context), directionHint: entry.directionHint)
+             case let .ReplyCountEntry(_, isComments, count, presentationData):
+@@ -333,6 +344,9 @@ private func mappedUpdateEntries(context: AccountContext, chatLocation: ChatLoca
+                         item = ListMessageItem(presentationData: presentationData, systemStyle: systemStyle, context: context, chatLocation: chatLocation, interaction: ListMessageItemInteraction(controllerInteraction: controllerInteraction), message: messages[0].0, selection: .none, displayHeader: false)
+                 }
+                 return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
++            case let .TelescriptEntry(index, row, presentationData):
++                let item = ChatReplyCountItem(index: index, isComments: false, count: 0, presentationData: presentationData, context: context, controllerInteraction: controllerInteraction, telescript: row)
++                return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
+             case let .UnreadEntry(_, presentationData):
+                 return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatUnreadItem(index: entry.entry.index, presentationData: presentationData, controllerInteraction: controllerInteraction, context: context), directionHint: entry.directionHint)
+             case let .ReplyCountEntry(_, isComments, count, presentationData):
+@@ -2126,6 +2140,32 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+             translationState = .single(nil)
+         }
+         
++        let telescriptRows: Signal<[TelescriptRow], NoError>
++        let regularHistory: Bool
++        switch subject {
++        case nil, .message:
++            regularHistory = true
++        default:
++            regularHistory = false
++        }
++        if rotated, mode == .bubbles, case .default = source, regularHistory, tag == nil, let peerId = chatLocation.peerId {
++            let selection = ValuePromise<TelescriptSelection?>(nil, ignoreRepeated: true)
++            let records = TelescriptHistory.inlineHistory(context.account, peerId: peerId, threadId: chatLocation.threadId)
++            telescriptRows = combineLatest(records, selection.get())
++            |> map { history, selected -> [TelescriptRow] in
++                return history.map { record in
++                    let id = record.messageId
++                    let count = record.edits.count + (record.deleted == nil ? 0 : 1)
++                    let page = selected.flatMap { $0.id == id && $0.page <= count ? $0.page : nil } ?? 0
++                    return TelescriptRow(record: record, page: page, advance: {
++                        selection.set(page >= count ? nil : TelescriptSelection(id: id, page: page + 1))
++                    })
++                }
++            }
++        } else {
++            telescriptRows = .single([])
++        }
++
+         let promises = combineLatest(
+             self.historyAppearsClearedPromise.get(),
+             self.pendingUnpinnedAllMessagesPromise.get(),
+@@ -2133,7 +2173,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+             self.currentlyPlayingMessageIdPromise.get(),
+             self.scrollToMessageIdPromise.get(),
+             self.chatHasBotsPromise.get(),
+-            self.allAdMessagesPromise.get()
++            self.allAdMessagesPromise.get(),
++            telescriptRows
+         )
+         
+         let contentSettings = self.context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.ContentSettings())
+@@ -2247,7 +2288,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+             contentSettings |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_contentSettings")
+         ) |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_firstChatHistoryTransition")).startStrict(next: { [weak self] update, chatPresentationData, selectedMessages, updatingMedia, networkType, preferredStoryHighQuality, animatedEmojiAndGiftStickers, additionalAnimatedEmojiStickers, customChannelDiscussionReadState, customThreadOutgoingReadState, availableReactions, availableMessageEffects, savedMessageTags, defaultReaction, accountPeer, accountCountry, suggestAudioTranscription, promises, topicAuthorId, translationState, maxReadStoryId, recommendedChannels, audioTranscriptionTrial, chatThemes, deviceContactsNumbers, contentSettings in
+             let (animatedEmojiStickers, premiumGiftStickers, tonGiftStickers) = animatedEmojiAndGiftStickers
+-            let (historyAppearsCleared, pendingUnpinnedAllMessages, pendingRemovedMessages, currentlyPlayingMessageIdAndType, scrollToMessageId, chatHasBots, allAdMessages) = promises
++            let (historyAppearsCleared, pendingUnpinnedAllMessages, pendingRemovedMessages, currentlyPlayingMessageIdAndType, scrollToMessageId, chatHasBots, allAdMessages, rows) = promises
+             
+             if measure_isFirstTime {
+                 measure_isFirstTime = false
+@@ -2564,6 +2605,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+                     skipViewOnceMedia: mode != .bubbles,
+                     pendingUnpinnedAllMessages: pendingUnpinnedAllMessages,
+                     pendingRemovedMessages: pendingRemovedMessages,
++                    telescriptRows: rows.filter { !update.4.contains($0.record.messageId) && update.3?.contains($0.record.sentAt) != true },
+                     associatedData: associatedData,
+                     updatingMedia: updatingMedia,
+                     customChannelDiscussionReadState: customChannelDiscussionReadState,
+@@ -4317,7 +4359,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+     
+     public func latestMessageInCurrentHistoryView() -> EngineMessage? {
+         if let historyView = self.historyView {
+-            if historyView.originalView.laterId == nil, let firstEntry = historyView.filteredEntries.last {
++            if historyView.originalView.laterId == nil, let firstEntry = historyView.filteredEntries.last(where: { !$0.isTelescript }) {
+                 if case let .MessageEntry(message, _, _, _, _, _) = firstEntry {
+                     return EngineMessage(message)
+                 }
+@@ -4343,8 +4385,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+     
+     public func messageInCurrentHistoryView(after messageId: EngineMessage.Id) -> EngineMessage? {
+         if let historyView = self.historyView {
+-            if let index = historyView.filteredEntries.firstIndex(where: { $0.firstIndex.id == messageId }), index < historyView.filteredEntries.count - 1 {
+-                let nextEntry = historyView.filteredEntries[index + 1]
++            if let index = historyView.filteredEntries.firstIndex(where: { !$0.isTelescript && $0.firstIndex.id == messageId }),
++               let nextEntry = historyView.filteredEntries.dropFirst(index + 1).first(where: { !$0.isTelescript }) {
+                 if case let .MessageEntry(message, _, _, _, _, _) = nextEntry {
+                     return EngineMessage(message)
+                 } else if case let .MessageGroupEntry(_, messages, _) = nextEntry, let firstMessage = messages.first {
+@@ -4357,8 +4399,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+ 
+     public func messageInCurrentHistoryView(before messageId: EngineMessage.Id) -> EngineMessage? {
+         if let historyView = self.historyView {
+-            if let index = historyView.filteredEntries.firstIndex(where: { $0.firstIndex.id == messageId }), index > 0 {
+-                let nextEntry = historyView.filteredEntries[index - 1]
++            if let index = historyView.filteredEntries.firstIndex(where: { !$0.isTelescript && $0.firstIndex.id == messageId }),
++               let nextEntry = historyView.filteredEntries.prefix(index).last(where: { !$0.isTelescript }) {
+                 if case let .MessageEntry(message, _, _, _, _, _) = nextEntry {
+                     return EngineMessage(message)
+                 } else if case let .MessageGroupEntry(_, messages, _) = nextEntry, let firstMessage = messages.first {
+@@ -4514,7 +4556,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+                 }
+             }
+             
+-            let isEmpty = transition.historyView.originalView.entries.isEmpty || loadState == .empty(.botInfo)
++            let isEmpty = transition.historyView.isEmptyIncludingLocalHistory || loadState == .empty(.botInfo)
+             
+             var hasReachedLimits = false
+             if case let .customChatContents(customChatContents) = self.subject, let messageLimit = customChatContents.messageLimit {
+@@ -5043,7 +5085,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+                     strongSelf._initialData.set(.single(ChatHistoryCombinedInitialData(initialData: transition.initialData, buttonKeyboardMessage: transition.keyboardButtonsMessage, cachedData: transition.cachedData, cachedDataMessages: transition.cachedDataMessages, readStateData: transition.readStateData)))
+                 }
+                 strongSelf._cachedPeerDataAndMessages.set(.single((transition.cachedData, transition.cachedDataMessages)))
+-                let isEmpty = transition.historyView.originalView.entries.isEmpty || loadState == .empty(.botInfo)
++                let isEmpty = transition.historyView.isEmptyIncludingLocalHistory || loadState == .empty(.botInfo)
+                 var hasReachedLimits = false
+                 if case let .customChatContents(customChatContents) = strongSelf.subject, let messageLimit = customChatContents.messageLimit {
+                     hasReachedLimits = transition.historyView.originalView.entries.count >= messageLimit
+diff --git a/submodules/TelegramUI/Sources/PreparedChatHistoryViewTransition.swift b/submodules/TelegramUI/Sources/PreparedChatHistoryViewTransition.swift
+index 7997b758..9844ce8b 100644
+--- a/submodules/TelegramUI/Sources/PreparedChatHistoryViewTransition.swift
++++ b/submodules/TelegramUI/Sources/PreparedChatHistoryViewTransition.swift
+@@ -45,6 +45,8 @@ func chatHistoryNewestMessageListIndex(in view: ChatHistoryView) -> (index: Int,
+                 return (index, message.id, false)
+             }
+             return nil
++        case .TelescriptEntry:
++            break
+         default:
+             return nil
+         }
+@@ -207,7 +209,7 @@ func preparedChatHistoryViewTransition(from fromView: ChatHistoryView?, to toVie
+                 if scrollToItem == nil {
+                     var index = toView.filteredEntries.count - 1
+                     for entry in toView.filteredEntries {
+-                        if entry.index >= unreadIndex {
++                        if !entry.isTelescript && entry.index >= unreadIndex {
+                             scrollToItem = ListViewScrollToItem(index: index, position: .bottom(0.0), animated: false, curve: curve,  directionHint: .Down)
+                             break
+                         }
+@@ -233,7 +235,7 @@ func preparedChatHistoryViewTransition(from fromView: ChatHistoryView?, to toVie
+                 if scrollToItem == nil {
+                     var index = 0
+                     for entry in toView.filteredEntries.reversed() {
+-                        if entry.index < unreadIndex {
++                        if !entry.isTelescript && entry.index < unreadIndex {
+                             scrollToItem = ListViewScrollToItem(index: index, position: .bottom(0.0), animated: false, curve: curve, directionHint: .Down)
+                             break
+                         }
