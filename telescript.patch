@@ -19517,10 +19517,10 @@ index 4079854fe96f1e29be9ce272696c16ccc2983440..5674c2fe8b0067742d481e5df4230326
          }
 diff --git a/submodules/SettingsUI/Sources/TelescriptSettingsScreen.swift b/submodules/SettingsUI/Sources/TelescriptSettingsScreen.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..eb8865c90b3fa0dd60f4d43b7d228a54ee323b3f
+index 0000000000000000000000000000000000000000..861ddb943dab6f15a86a1b5b1461dbb2d28ef81a
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/TelescriptSettingsScreen.swift
-@@ -0,0 +1,517 @@
+@@ -0,0 +1,539 @@
 +import Foundation
 +import UIKit
 +import SwiftUI
@@ -19610,7 +19610,7 @@ index 0000000000000000000000000000000000000000..eb8865c90b3fa0dd60f4d43b7d228a54
 +        let account = context.account
 +        self.account = account
 +        self.engine = context.engine
-+        self.subscriptions.add((TelescriptSettings.observe(account) |> take(1) |> deliverOnMainQueue).start(next: { [weak self] settings in
++        self.subscriptions.add((TelescriptSettings.observe(account) |> deliverOnMainQueue).start(next: { [weak self] settings in
 +            self?.settings = settings
 +            self?.loaded = true
 +        }))
@@ -19623,9 +19623,9 @@ index 0000000000000000000000000000000000000000..eb8865c90b3fa0dd60f4d43b7d228a54
 +        self.subscriptions.dispose()
 +    }
 +
-+    func save() {
++    func save(setStars: Bool = false, setTON: Bool = false) {
 +        self.pendingWrites += 1
-+        self.settings.save(self.account) { [weak self] in
++        self.settings.save(self.account, setStars: setStars, setTON: setTON) { [weak self] in
 +            self?.pendingWrites -= 1
 +        }
 +    }
@@ -19645,6 +19645,7 @@ index 0000000000000000000000000000000000000000..eb8865c90b3fa0dd60f4d43b7d228a54
 +    let messageId: EngineMessage.Id?
 +    @State private var clearing = false
 +    @State private var editingStars = false
++    @State private var editingTON = false
 +    @State private var editingRating = false
 +
 +    var body: some View {
@@ -19734,26 +19735,38 @@ index 0000000000000000000000000000000000000000..eb8865c90b3fa0dd60f4d43b7d228a54
 +            }
 +
 +            Section {
-+                Toggle(isOn: model.toggle(\.showLocalStars)) {
-+                    Label("Локальный баланс", systemImage: "star.fill")
++                Toggle(isOn: model.toggle(\.localSpending)) {
++                    Label("Локальные траты", systemImage: "checkmark.circle")
 +                }
-+                if model.settings.showLocalStars {
-+                    Button {
-+                        editingStars = true
-+                    } label: {
++                if !model.settings.localSpending {
++                    Toggle(isOn: model.toggle(\.showLocalStars)) {
++                        Label("Показывать локальные звёзды", systemImage: "star.fill")
++                    }
++                }
++                if model.settings.showLocalStars || model.settings.localSpending {
++                    Button { editingStars = true } label: {
 +                        HStack {
-+                            Text("Количество")
++                            Label("Звёзды", systemImage: "star.fill")
 +                            Spacer()
 +                            Text(model.settings.stars.formatted()).monospacedDigit()
-+                            Image(systemName: "chevron.right").font(.caption)
 +                        }
 +                    }
 +                }
++                Button { editingTON = true } label: {
++                    HStack {
++                        Label("TON / Gram", systemImage: "diamond.fill")
++                        Spacer()
++                        Text(model.settings.tonText).monospacedDigit()
++                    }
++                }
 +            } header: {
-+                Text("Звёзды")
++                Text("Звёзды и TON")
 +            } footer: {
-+                Text("Меняет число в настройках и на экране «Мои звёзды». Для покупок и подарков используется только реальный баланс.")
++                Text(model.settings.localSpending
++                    ? "Платные сообщения, звёздные реакции и покупки подарков видны только на этом устройстве. Получатель их не увидит. Настоящий кошелёк не меняется."
++                    : "Без локальных трат покупки и отправка платных сообщений используют реальный баланс. Локальные звёзды можно показывать отдельно в настройках.")
 +            }
++
 +
 +            Section {
 +                Button("Очистить историю", role: .destructive) { clearing = true }
@@ -19770,7 +19783,10 @@ index 0000000000000000000000000000000000000000..eb8865c90b3fa0dd60f4d43b7d228a54
 +            TelescriptRatingEditor(model: model)
 +        }
 +        .sheet(isPresented: $editingStars) {
-+            TelescriptStarEditor(model: model, number: String(model.settings.stars))
++            TelescriptStarEditor(model: model, ton: false, number: String(model.settings.stars))
++        }
++        .sheet(isPresented: $editingTON) {
++            TelescriptStarEditor(model: model, ton: true, number: model.settings.tonText)
 +        }
 +    }
 +}
@@ -19921,11 +19937,13 @@ index 0000000000000000000000000000000000000000..eb8865c90b3fa0dd60f4d43b7d228a54
 +
 +private struct TelescriptStarEditor: View {
 +    @ObservedObject var model: TelescriptModel
++    let ton: Bool
 +    @State var number: String
 +    @Environment(\.dismiss) private var dismiss
 +
-+    private var value: Int32? {
-+        guard let n = Int32(number), (0 ... 1_000_000).contains(n) else {
++    private var value: Int64? {
++        if ton { return TelescriptSettings.parseTON(number) }
++        guard let n = Int64(number), (0 ... 1_000_000).contains(n) else {
 +            return nil
 +        }
 +        return n
@@ -19935,11 +19953,11 @@ index 0000000000000000000000000000000000000000..eb8865c90b3fa0dd60f4d43b7d228a54
 +        NavigationView {
 +            Form {
 +                Section {
-+                    TextField("Количество звёзд", text: $number)
-+                        .keyboardType(.numberPad)
++                    TextField(ton ? "Сумма TON" : "Количество звёзд", text: $number)
++                        .keyboardType(ton ? .decimalPad : .numberPad)
 +                        .font(.title.monospacedDigit())
 +                } footer: {
-+                    Text("От 0 до 1 000 000 звёзд")
++                    Text(ton ? "До 1 000 000 TON, до 9 знаков после запятой" : "От 0 до 1 000 000 звёзд")
 +                }
 +            }
 +            .navigationTitle("Локальный баланс")
@@ -19950,8 +19968,12 @@ index 0000000000000000000000000000000000000000..eb8865c90b3fa0dd60f4d43b7d228a54
 +                ToolbarItem(placement: .confirmationAction) {
 +                    Button("Сохранить") {
 +                        if let value {
-+                            model.settings.stars = value
-+                            model.save()
++                            if ton {
++                                model.settings.nanotons = value
++                            } else {
++                                model.settings.stars = Int32(clamping: value)
++                            }
++                            model.save(setStars: !ton, setTON: ton)
 +                            dismiss()
 +                        }
 +                    }.disabled(value == nil)
@@ -20051,6 +20073,35 @@ index c7d79fbf9ba77ad193dbfba25899a2a5a2476727..4e81681b49118c25a3614bb311c67fc3
                                  case "BlueIcon":
                                      name = item.strings.Appearance_AppIconDefault
                                  case "BlackIcon":
+diff --git a/submodules/TelegramCore/Sources/PendingMessages/EnqueueMessage.swift b/submodules/TelegramCore/Sources/PendingMessages/EnqueueMessage.swift
+index 3c5082c58c6f2c7301ef9b261d5c31119a01d101..1422b263c0866b7ce8d6f29355d3d27682f787b2 100644
+--- a/submodules/TelegramCore/Sources/PendingMessages/EnqueueMessage.swift
++++ b/submodules/TelegramCore/Sources/PendingMessages/EnqueueMessage.swift
+@@ -1561,6 +1561,24 @@ func enqueueMessages(transaction: Transaction, account: Account, peerId: PeerId,
+                 }
+             }
+             
++            // Convert the complete batch before Postbox can expose any unsent messages.
++            if storeMessages.contains(where: { $0.attributes.contains(where: { $0 is PaidStarsMessageAttribute }) }) {
++                var settings = TelescriptSettings.read(transaction)
++                if settings.localSpending {
++                    var local: [StoreMessage] = []
++                    for message in storeMessages {
++                        guard let fee = message.attributes.compactMap({ $0 as? PaidStarsMessageAttribute }).first,
++                              fee.stars.nanos == 0, settings.debit(fee.stars.value, ton: false) else {
++                            return Array(repeating: nil, count: messages.count)
++                        }
++                        var attributes = message.attributes.filter { !($0 is OutgoingMessageInfoAttribute || $0 is PaidStarsMessageAttribute) }
++                        attributes.append(PaidStarsMessageAttribute(stars: fee.stars, postponeSending: false))
++                        local.append(message.withUpdatedAttributes(attributes).withUpdatedFlags(message.flags.subtracting([.Unsent, .Sending, .Failed])))
++                    }
++                    storeMessages = local
++                    settings.write(transaction)
++                }
++            }
+             let globallyUniqueIdToMessageId = transaction.addMessages(storeMessages, location: .Random)
+             for globallyUniqueId in globallyUniqueIds {
+                 messageIds.append(globallyUniqueIdToMessageId[globallyUniqueId])
 diff --git a/submodules/TelegramCore/Sources/PendingMessages/RequestEditMessage.swift b/submodules/TelegramCore/Sources/PendingMessages/RequestEditMessage.swift
 index 5d933383fcc00786e733ad88cf6af28c58b4bb24..a252303f1043a682667f5e1bafabe0aba11c1bde 100644
 --- a/submodules/TelegramCore/Sources/PendingMessages/RequestEditMessage.swift
@@ -20102,6 +20153,30 @@ index e8e08874bb16f409fa0ab474b127f76726745a98..ac3b458429e2d67d66e074e82b5e8687
          if let peer = transaction.getPeer(peerId) {
              if peerId == accountPeerId {
                  return .complete()
+diff --git a/submodules/TelegramCore/Sources/State/MessageReactions.swift b/submodules/TelegramCore/Sources/State/MessageReactions.swift
+index b1a5ae4e3353459d62a09f78ee54b4d8bbe00220..643653705035befef59e0111ddf18dbf6b2e3722 100644
+--- a/submodules/TelegramCore/Sources/State/MessageReactions.swift
++++ b/submodules/TelegramCore/Sources/State/MessageReactions.swift
+@@ -174,6 +174,11 @@ public func updateMessageReactionsInteractively(account: Account, messageIds: [M
+ 
+ func _internal_sendStarsReactionsInteractively(account: Account, messageId: MessageId, count: Int, privacy: TelegramPaidReactionPrivacy?) -> Signal<TelegramPaidReactionPrivacy, NoError> {
+     return account.postbox.transaction { transaction -> TelegramPaidReactionPrivacy in
++        var settings = TelescriptSettings.read(transaction)
++        if settings.localSpending {
++            TelescriptReactions.send(transaction: transaction, settings: &settings, id: messageId, count: count)
++            return privacy ?? _internal_getStarsReactionDefaultPrivacy(transaction: transaction)
++        }
+         transaction.setPendingMessageAction(type: .sendStarsReaction, id: messageId, action: SendStarsReactionsAction(randomId: Int64.random(in: Int64.min ... Int64.max)))
+         var resolvedPrivacyValue: TelegramPaidReactionPrivacy = .default
+         transaction.updateMessage(messageId, update: { currentMessage in
+@@ -226,6 +231,7 @@ func _internal_sendStarsReactionsInteractively(account: Account, messageId: Mess
+ 
+ func cancelPendingSendStarsReactionInteractively(account: Account, messageId: MessageId) -> Signal<Never, NoError> {
+     return account.postbox.transaction { transaction -> Void in
++        if TelescriptReactions.cancel(transaction: transaction, id: messageId) { return }
+         transaction.setPendingMessageAction(type: .sendStarsReaction, id: messageId, action: nil)
+         transaction.updateMessage(messageId, update: { currentMessage in
+             var storeForwardInfo: StoreMessageForwardInfo?
 diff --git a/submodules/TelegramCore/Sources/State/StoredMessageConfirmation.swift b/submodules/TelegramCore/Sources/State/StoredMessageConfirmation.swift
 index 4f072ed1996e935665e91b14e1c26535a2c1e9e9..1550b4811d829512f080a18b5ccc82423be83a54 100644
 --- a/submodules/TelegramCore/Sources/State/StoredMessageConfirmation.swift
@@ -20155,12 +20230,308 @@ index 5244f7b51f129609dabde94b66ae2766878c6915..b094b0ff90e18f3d25c303c67ee69c26
              let peers: [PeerId:Peer] = previousMessage.peers.reduce([:], { current, value in
                  var current = current
                  current[value.0] = value.1
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftOnchainSale.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftOnchainSale.swift
+index 0adab979db324629629a4d471d11810f55be0e94..5cb772d525c300b3a4fcc8aea66da9f1c863e872 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftOnchainSale.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftOnchainSale.swift
+@@ -101,6 +101,7 @@ func _internal_requestStarGiftOnchainSalePayload(account: Account, slug: String,
+         }
+         let network = account.network
+         request = account.postbox.transaction { transaction -> Api.InputPeer?? in
++            guard !TelescriptSettings.read(transaction).localSpending else { return nil }
+             guard let peerId else {
+                 return .some(nil)
+             }
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
+index 1a515ef41386939f69fafb402421ef4ca581a44b..695c715f9fea172bd50d872d6f16c52f4d7ee5b8 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
+@@ -2172,6 +2172,8 @@ private final class ProfileGiftsContextImpl {
+     private let cacheDisposable = MetaDisposable()
+     private let actionDisposable = MetaDisposable()
+     private let confirmedGiftUpdatesDisposable = MetaDisposable()
++    private let localGiftDisposable = MetaDisposable()
++    private var localGifts: [ProfileGiftsContext.State.StarGift] = []
+     
+     private var sorting: ProfileGiftsContext.Sorting
+     private var filter: ProfileGiftsContext.Filters
+@@ -2213,6 +2215,14 @@ private final class ProfileGiftsContextImpl {
+         self.filter = filter
+         self.limit = limit
+ 
++        if collectionId == nil {
++            self.localGiftDisposable.set((TelescriptGifts.observe(account: account, peerId: peerId)
++            |> deliverOn(queue)).start(next: { [weak self] gifts in
++                guard let self, self.localGifts != gifts else { return }
++                self.localGifts = gifts
++                self.pushState()
++            }))
++        }
+         self.confirmedGiftUpdatesDisposable.set((confirmedProfileGiftUpdates.signal()
+         |> deliverOn(self.queue)).start(next: { [weak self] update in
+             guard let self, self.account === update.account, self.peerId == update.peerId else { return }
+@@ -2225,6 +2235,7 @@ private final class ProfileGiftsContextImpl {
+         self.disposable.dispose()
+         self.cacheDisposable.dispose()
+         self.actionDisposable.dispose()
++        self.localGiftDisposable.dispose()
+         self.confirmedGiftUpdatesDisposable.dispose()
+     }
+     
+@@ -3068,12 +3079,23 @@ private final class ProfileGiftsContextImpl {
+         let effectiveCount = useMainData ? self.count : self.filteredCount
+         let effectiveDataState = useMainData ? self.dataState : self.filteredDataState
+         
++        let visible = self.localGifts.filter { item in
++            guard self.filter.contains(.displayed), !self.filter.contains(.onTonSale) else { return false }
++            switch item.gift {
++            case let .unique(unique):
++                return self.filter.contains(.unique) && (!self.filter.contains(.peerColor) || unique.peerColor != nil)
++            case let .generic(gift):
++                guard !self.filter.contains(.peerColor) else { return false }
++                return self.filter.contains(gift.availability == nil ? .unlimited : .limitedNonUpgradable)
++            }
++        }
++        let count = visible.isEmpty ? effectiveCount : Int32(clamping: Int(effectiveCount ?? 0) + visible.count)
+         let state = ProfileGiftsContext.State(
+             filter: self.filter,
+             sorting: self.sorting,
+-            gifts: self.gifts,
+-            filteredGifts: effectiveGifts,
+-            count: effectiveCount,
++            gifts: self.localGifts + self.gifts,
++            filteredGifts: visible + effectiveGifts,
++            count: count,
+             dataState: effectiveDataState,
+             notificationsEnabled: self.notificationsEnabled
+         )
+@@ -3675,6 +3697,8 @@ private final class CraftGiftsContextImpl {
+ 
+     private let disposable = MetaDisposable()
+     private let craftDisposable = MetaDisposable()
++    private let localDisposable = MetaDisposable()
++    private var localGifts: [ProfileGiftsContext.State.StarGift]?
+     private var limit: Int32
+ 
+     private var gifts: [ProfileGiftsContext.State.StarGift] = []
+@@ -3697,11 +3721,20 @@ private final class CraftGiftsContextImpl {
+         self.account = account
+         self.giftId = giftId
+         self.limit = limit
+-
++        self.localDisposable.set((combineLatest(TelescriptSettings.observe(account), TelescriptGifts.observe(account: account, peerId: account.peerId))
++        |> deliverOn(queue)).start(next: { [weak self] settings, gifts in
++            guard let self else { return }
++            self.localGifts = settings.localSpending ? gifts.filter { item in
++                guard case let .unique(unique) = item.gift, unique.giftId == giftId else { return false }
++                return item.canCraftAt != nil && (unique.craftChancePermille ?? 0) > 0
++            } : nil
++            self.pushState()
++        }))
+         self.loadMore()
+     }
+ 
+     deinit {
++        self.localDisposable.dispose()
+         self.disposable.dispose()
+         self.craftDisposable.dispose()
+     }
+@@ -3783,9 +3816,9 @@ private final class CraftGiftsContextImpl {
+ 
+     private func pushState() {
+         let state = CraftGiftsContext.State(
+-            gifts: self.gifts,
+-            count: self.count,
+-            dataState: self.dataState
++            gifts: self.localGifts ?? self.gifts,
++            count: self.localGifts.map { Int32(clamping: $0.count) } ?? self.count,
++            dataState: self.localGifts == nil ? self.dataState : .ready(canLoadMore: false, nextOffset: nil)
+         )
+         self._state = state
+         self.stateValue.set(.single(state))
+@@ -3874,7 +3907,7 @@ public final class CraftGiftsContext {
+     }
+ }
+ 
+-public enum CraftStarGiftError {
++public enum CraftStarGiftError: Error {
+     case generic
+     case tooEarly(Int32)
+     case craftFailed
+@@ -3882,12 +3915,22 @@ public enum CraftStarGiftError {
+ }
+ 
+ func _internal_craftStarGift(account: Account, references: [StarGiftReference]) -> Signal<ProfileGiftsContext.State.StarGift, CraftStarGiftError> {
+-    return account.postbox.transaction { transaction -> [Api.InputSavedStarGift] in
+-        return references.compactMap { $0.apiStarGiftReference(transaction: transaction) }
++    typealias CraftResult = Result<ProfileGiftsContext.State.StarGift, CraftStarGiftError>
++    return account.postbox.transaction { transaction -> ([Api.InputSavedStarGift], CraftResult?) in
++        if TelescriptSettings.read(transaction).localSpending {
++            return ([], TelescriptGifts.craft(transaction: transaction, accountId: account.peerId, references: references))
++        }
++        return (references.compactMap { $0.apiStarGiftReference(transaction: transaction) }, nil)
+     }
+     |> castError(CraftStarGiftError.self)
+-    |> mapToSignal { starGifts -> Signal<ProfileGiftsContext.State.StarGift, CraftStarGiftError> in
+-        guard !starGifts.isEmpty else {
++    |> mapToSignal { starGifts, local -> Signal<ProfileGiftsContext.State.StarGift, CraftStarGiftError> in
++        if let local {
++            switch local {
++            case let .success(gift): return .single(gift)
++            case let .failure(error): return .fail(error)
++            }
++        }
++        guard !starGifts.isEmpty, starGifts.count == references.count else {
+             return .fail(.generic)
+         }
+         return account.network.request(Api.functions.payments.craftStarGift(stargift: starGifts))
+@@ -4203,6 +4246,7 @@ extension StarGiftReference {
+     func apiStarGiftReference(transaction: Transaction) -> Api.InputSavedStarGift? {
+         switch self {
+         case let .message(messageId):
++            guard messageId.namespace != Namespaces.Message.Local else { return nil }
+             return .inputSavedStarGiftUser(.init(msgId: messageId.id))
+         case let .peer(peerId, id):
+             guard let inputPeer = transaction.getPeer(peerId).flatMap({ apiInputPeer($0) }) else {
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift
+index f7ed35f1759657b5c5f66cbcf93866b1f572d29b..d2e5c519576bf94a68fd0669f4ef36c07e77b6d1 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift
+@@ -559,6 +559,17 @@ private final class StarsContextImpl {
+     fileprivate let peerId: EnginePeer.Id
+     fileprivate let ton: Bool
+     
++    // Keep the last server snapshot intact when a local balance is being displayed.
++    fileprivate var telescriptBalance: StarsAmount?
++    private var telescriptDisposable: Disposable?
++    fileprivate var displayState: StarsContext.State? {
++        guard let balance = self.telescriptBalance else { return self._state }
++        var result = self._state ?? StarsContext.State(flags: [], balance: balance, subscriptions: [], canLoadMoreSubscriptions: false, transactions: [], canLoadMoreTransactions: false, isLoading: false)
++        result.balance = balance
++        result.flags.remove(.isPendingBalance)
++        return result
++    }
++
+     fileprivate var _state: StarsContext.State?
+     private let _statePromise = Promise<StarsContext.State?>()
+     var state: Signal<StarsContext.State?, NoError> {
+@@ -577,6 +588,17 @@ private final class StarsContextImpl {
+         
+         self._state = nil
+         self._statePromise.set(.single(nil))
++        self.telescriptDisposable = (TelescriptSettings.observe(account)
++        |> map { settings -> StarsAmount? in
++            guard settings.localSpending else { return nil }
++            return StarsAmount(value: ton ? settings.nanotons : Int64(settings.stars), nanos: 0)
++        }
++        |> distinctUntilChanged
++        |> deliverOnMainQueue).start(next: { [weak self] balance in
++            guard let self else { return }
++            self.telescriptBalance = balance
++            self._statePromise.set(.single(self.displayState))
++        })
+         
+         self.load(force: true)
+         
+@@ -593,6 +615,7 @@ private final class StarsContextImpl {
+     deinit {
+         assert(Queue.mainQueue().isCurrent())
+         self.disposable.dispose()
++        self.telescriptDisposable?.dispose()
+         self.updateDisposable?.dispose()
+     }
+     
+@@ -623,7 +646,7 @@ private final class StarsContextImpl {
+     }
+     
+     func add(balance: StarsAmount, addTransaction: Bool) {
+-        guard let state = self._state else {
++        guard self.telescriptBalance == nil, let state = self._state else {
+             return
+         }
+         var transactions = state.transactions
+@@ -643,7 +666,7 @@ private final class StarsContextImpl {
+     
+     private func updateState(_ state: StarsContext.State) {
+         self._state = state
+-        self._statePromise.set(.single(state))
++        self._statePromise.set(.single(self.displayState))
+     }
+     
+     var onUpdate: Signal<Void, NoError> {
+@@ -1079,7 +1102,7 @@ public final class StarsContext {
+         
+         public static func == (lhs: State, rhs: State) -> Bool {
+             if lhs.flags != rhs.flags {
+-                return true
++                return false
+             }
+             if lhs.balance != rhs.balance {
+                 return false
+@@ -1124,10 +1147,18 @@ public final class StarsContext {
+     
+     public let ton: Bool
+     
++    public var isTelescriptLocal: Bool {
++        var local = false
++        self.impl.syncWith { impl in
++            local = impl.telescriptBalance != nil
++        }
++        return local
++    }
++
+     public var currentState: StarsContext.State? {
+         var state: StarsContext.State?
+         self.impl.syncWith { impl in
+-            state = impl._state
++            state = impl.displayState
+         }
+         return state
+     }
+@@ -1590,6 +1621,8 @@ public final class StarsSubscriptionsContext {
+ 
+ func _internal_sendStarsPaymentForm(account: Account, formId: Int64, source: BotPaymentInvoiceSource) -> Signal<SendBotPaymentResult, SendBotPaymentFormError> {
+     return account.postbox.transaction { transaction -> Api.InputInvoice? in
++        // Local checkout handlers finish before this point. Unsupported invoices fail closed.
++        guard !TelescriptSettings.read(transaction).localSpending else { return nil }
+         return _internal_parseInputInvoice(transaction: transaction, source: source)
+     }
+     |> castError(SendBotPaymentFormError.self)
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Wallet/Wallet.swift b/submodules/TelegramCore/Sources/TelegramEngine/Wallet/Wallet.swift
+index 86182891524e5f3fa22b306eee4af27f0603422c..89883e821f615828edbbcc4ce0e2303a9af6833b 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Wallet/Wallet.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Wallet/Wallet.swift
+@@ -869,7 +869,8 @@ func _internal_sendWalletTransfer(account: Account, dataNormal: Data, dataGasles
+         }
+         return .fail(.invalidData)
+     }
+-    return account.postbox.transaction { transaction -> Api.InputUser in
++    return account.postbox.transaction { transaction -> Api.InputUser? in
++        guard !TelescriptSettings.read(transaction).localSpending else { return nil }
+         guard let recipientPeerId,
+               recipientPeerId.namespace == Namespaces.Peer.CloudUser,
+               let peer = transaction.getPeer(recipientPeerId),
+@@ -880,6 +881,14 @@ func _internal_sendWalletTransfer(account: Account, dataNormal: Data, dataGasles
+     }
+     |> castError(WalletSendTransferError.self)
+     |> mapToSignal { inputUser -> Signal<Api.Updates, WalletSendTransferError> in
++        guard let inputUser else {
++            if let pendingMessage {
++                return _internal_removePendingWalletTransferMessage(postbox: account.postbox, reference: pendingMessage)
++                |> castError(WalletSendTransferError.self)
++                |> mapToSignal { _ in .fail(.sendFailed) }
++            }
++            return .fail(.sendFailed)
++        }
+         return account.network.request(Api.functions.wallet.sendTransfer(
+             flags: dataGasless == nil ? 0 : (1 << 0),
+             dataNormal: Buffer(data: dataNormal),
 diff --git a/submodules/TelegramCore/Sources/TelescriptHistory.swift b/submodules/TelegramCore/Sources/TelescriptHistory.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..fa0499610c8daabf3ec78d62deb652f7245631dc
+index 0000000000000000000000000000000000000000..0faa328ab51db4c95d80a4bff7388e629176d8d9
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/TelescriptHistory.swift
-@@ -0,0 +1,414 @@
+@@ -0,0 +1,741 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -20258,6 +20629,38 @@ index 0000000000000000000000000000000000000000..fa0499610c8daabf3ec78d62deb652f7
 +    public var showLocalStars = false
 +    // Postbox's keyed Int encoder writes Int32 in release builds and asserts in debug.
 +    public var stars: Int32 = 100_000
++    public var localSpending = false
++    public var nanotons: Int64 = 0
++
++    public static func parseTON(_ text: String) -> Int64? {
++        let parts = text.replacingOccurrences(of: ",", with: ".").components(separatedBy: ".")
++        guard parts.count <= 2, let first = parts.first, !first.isEmpty,
++              parts.allSatisfy({ $0.utf8.allSatisfy { (48 ... 57).contains($0) } }),
++              let whole = Int64(first), whole <= 1_000_000 else { return nil }
++        let fraction = parts.count == 2 ? parts[1] : ""
++        guard fraction.count <= 9, let nanos = Int64(fraction.padding(toLength: 9, withPad: "0", startingAt: 0)) else { return nil }
++        let total = whole * 1_000_000_000 + nanos
++        return total <= 1_000_000_000_000_000 ? total : nil
++    }
++
++    public var tonText: String {
++        let whole = nanotons / 1_000_000_000
++        var fraction = String(format: "%09lld", nanotons % 1_000_000_000)
++        while fraction.last == "0" { fraction.removeLast() }
++        return String(whole) + (fraction.isEmpty ? "" : "." + fraction)
++    }
++
++    mutating func debit(_ amount: Int64, ton: Bool) -> Bool {
++        guard localSpending, amount > 0 else { return false }
++        if ton {
++            guard amount <= nanotons else { return false }
++            nanotons -= amount
++        } else {
++            guard amount <= Int64(stars) else { return false }
++            stars -= Int32(amount)
++        }
++        return true
++    }
 +
 +    public init() {}
 +
@@ -20278,6 +20681,10 @@ index 0000000000000000000000000000000000000000..fa0499610c8daabf3ec78d62deb652f7
 +        self.showMilliseconds = (try? values.decode(Bool.self, forKey: .showMilliseconds)) ?? false
 +        self.keepDeleted = (try? values.decode(Bool.self, forKey: .keepDeleted)) ?? false
 +        self.keepEdits = (try? values.decode(Bool.self, forKey: .keepEdits)) ?? false
++        self.localSpending = (try? values.decode(Bool.self, forKey: .localSpending)) ?? false
++        if let value = try? values.decode(Int64.self, forKey: .nanotons), (0 ... 1_000_000_000_000_000).contains(value) {
++            self.nanotons = value
++        }
 +        self.showLocalStars = (try? values.decode(Bool.self, forKey: .showLocalStars)) ?? false
 +        if let stars = try? values.decode(Int32.self, forKey: .stars), (0 ... 1_000_000).contains(stars) {
 +            self.stars = stars
@@ -20311,10 +20718,13 @@ index 0000000000000000000000000000000000000000..fa0499610c8daabf3ec78d62deb652f7
 +        transaction.setPreferencesEntry(key: Self.key, value: PreferencesEntry(self))
 +    }
 +
-+    public func save(_ account: Account, completed: @escaping () -> Void) {
++    public func save(_ account: Account, setStars: Bool = false, setTON: Bool = false, completed: @escaping () -> Void) {
 +        let _ = (account.postbox.transaction { transaction -> Void in
 +            var updated = self
 +            let previous = Self.read(transaction)
++            // A separate settings edit must never restore a stale pre-purchase balance.
++            if !setStars { updated.stars = previous.stars }
++            if !setTON { updated.nanotons = previous.nanotons }
 +            updated.prepareRatings(transaction, previous: previous)
 +            updated.write(transaction)
 +        } |> deliverOnMainQueue).startStandalone(completed: completed)
@@ -20367,13 +20777,98 @@ index 0000000000000000000000000000000000000000..fa0499610c8daabf3ec78d62deb652f7
 +        }
 +        return combineLatest(context.state, observe(account))
 +        |> map { state, settings -> StarsContext.State? in
-+            guard settings.showLocalStars, var copy = state else {
++            guard settings.showLocalStars, !settings.localSpending, var copy = state else {
 +                return state
 +            }
 +            copy.balance = StarsAmount(value: Int64(settings.stars), nanos: 0)
 +            return copy
 +        }
 +    }
++}
++
++/// These counters are never stored as pending Telegram reactions.
++public struct TelescriptReactions: Codable {
++    private struct Entry: Codable {
++        let id: MessageId
++        let total: Int32
++        let undo: Int32
++        let timestamp: Int64
++    }
++
++    private static let key = applicationSpecificPreferencesKey(13_506)
++    private var entries: [Entry] = []
++
++    static func send(transaction: Transaction, settings: inout TelescriptSettings, id: MessageId, count: Int) {
++        guard transaction.getMessage(id) != nil, let amount = Int32(exactly: count), amount > 0 else { return }
++        var data = transaction.getPreferencesEntry(key: key)?.get(Self.self) ?? Self()
++        let last = data.entries.first { $0.id == id }
++        let total = Int64(last?.total ?? 0) + Int64(amount)
++        guard total <= 1_000_000_000, settings.debit(Int64(amount), ton: false) else { return }
++        let now = Int64(Date().timeIntervalSince1970)
++        let previous = last.flatMap { entry -> Int32? in
++            guard (now - 5 ... now).contains(entry.timestamp), entry.undo >= 0, entry.undo <= entry.total else { return nil }
++            return entry.undo
++        } ?? 0
++        data.entries.removeAll { $0.id == id }
++        data.entries.insert(Entry(id: id, total: Int32(total), undo: previous + amount, timestamp: now), at: 0)
++        if data.entries.count > 500 { data.entries.removeLast() }
++        transaction.setPreferencesEntry(key: key, value: PreferencesEntry(data))
++        settings.write(transaction)
++    }
++
++    static func cancel(transaction: Transaction, id: MessageId) -> Bool {
++        var settings = TelescriptSettings.read(transaction)
++        guard var data = transaction.getPreferencesEntry(key: key)?.get(Self.self),
++              let index = data.entries.firstIndex(where: { $0.id == id }),
++              data.entries[index].undo > 0,
++              data.entries[index].timestamp >= Int64(Date().timeIntervalSince1970) - 10 else {
++            return settings.localSpending
++        }
++        let entry = data.entries.remove(at: index)
++        if entry.total > entry.undo {
++            data.entries.insert(Entry(id: id, total: entry.total - entry.undo, undo: 0, timestamp: 0), at: index)
++        }
++        settings.stars = Int32(min(1_000_000, Int64(settings.stars) + Int64(entry.undo)))
++        transaction.setPreferencesEntry(key: key, value: PreferencesEntry(data))
++        settings.write(transaction)
++        return true
++    }
++
++    public static func observe(_ account: Account, peerId: PeerId) -> Signal<[MessageId: Int32], NoError> {
++        return account.postbox.preferencesView(keys: [key])
++        |> map { view -> [MessageId: Int32] in
++            var result: [MessageId: Int32] = [:]
++            for entry in view.values[key]?.get(Self.self)?.entries ?? [] where entry.id.peerId == peerId {
++                result[entry.id] = entry.total
++            }
++            return result
++        }
++        |> distinctUntilChanged
++    }
++
++    public static func display(_ message: Message, accountId: PeerId, count: Int32) -> Message {
++        let current = message.attributes.compactMap { $0 as? ReactionsMessageAttribute }.first
++        guard count > 0, !message.attributes.contains(where: { $0 is PendingStarsReactionsMessageAttribute }),
++              (current?.reactions.first(where: { $0.value == .stars })?.count ?? 0) <= Int32.max - count,
++              (current?.topPeers.first(where: { $0.isMy })?.count ?? 0) <= Int32.max - count else { return message }
++        let stars = PendingStarsReactionsMessageAttribute(accountPeerId: accountId, count: count, privacy: .default)
++        return message.withUpdatedAttributes(message.attributes + [stars])
++    }
++}
++
++/// Ephemeral decoration on the chat's display copy only. Never enqueued or persisted.
++public final class TelescriptDisplayAttribute: MessageAttribute {
++    public let record: TelescriptHistory?
++
++    public init(_ record: TelescriptHistory) {
++        self.record = record
++    }
++
++    public init(decoder: PostboxDecoder) {
++        self.record = nil
++    }
++
++    public func encode(_ encoder: PostboxEncoder) {}
 +}
 +
 +public struct TelescriptHistory: Codable, Equatable {
@@ -20389,6 +20884,7 @@ index 0000000000000000000000000000000000000000..fa0499610c8daabf3ec78d62deb652f7
 +    public let sentAt: Int32
 +    // Older records did not store direction. A later edit or deletion can supply it.
 +    public private(set) var incoming: Bool?
++    public private(set) var authorId: PeerId?
 +
 +    public func version(at page: Int) -> Version? {
 +        if page == 0 { return deleted }
@@ -20551,6 +21047,7 @@ index 0000000000000000000000000000000000000000..fa0499610c8daabf3ec78d62deb652f7
 +            messageId: id, threadId: message.threadId, chat: name(peer),
 +            author: name(message.author), sentAt: message.timestamp
 +        )
++        entry.authorId = message.author?.id
 +        entry.incoming = message.flags.contains(.Incoming)
 +        let now = Int32(clamping: Int64(Date().timeIntervalSince1970))
 +        if let edit {
@@ -20575,12 +21072,213 @@ index 0000000000000000000000000000000000000000..fa0499610c8daabf3ec78d62deb652f7
 +        }
 +    }
 +}
++
++/// Local gifts use the same action media and saved-gift model as the native screens.
++/// Only the recipient's local profile receives a copy. Never write to Telegram's profile cache.
++public enum TelescriptGifts {
++    typealias Saved = ProfileGiftsContext.State.StarGift
++    private static let collection = applicationSpecificOrderedItemListCollectionId(13_506)
++
++    private static func key(_ id: MessageId) -> MemoryBuffer {
++        return MemoryBuffer(data: Data("\(id.peerId.toInt64())/\(id.id)".utf8))
++    }
++
++    public static func hasGifts(account: Account, peerId: PeerId) -> Signal<Bool, NoError> {
++        return observe(account: account, peerId: peerId) |> map { !$0.isEmpty } |> distinctUntilChanged
++    }
++
++    static func observe(account: Account, peerId: PeerId) -> Signal<[Saved], NoError> {
++        let viewKey = PostboxViewKey.orderedItemList(id: collection)
++        let prefix = Data("\(peerId.toInt64())/".utf8)
++        return account.postbox.combinedView(keys: [viewKey])
++        |> map { view -> [Saved] in
++            guard let list = view.views[viewKey] as? OrderedItemListView else { return [] }
++            return list.items.compactMap { entry -> Saved? in
++                guard entry.id.makeData().starts(with: prefix) else { return nil }
++                return entry.contents.get(Saved.self)
++            }
++        }
++        |> distinctUntilChanged
++    }
++
++    private static func store(transaction: Transaction, accountId: PeerId, recipient: PeerId, gift: StarGift, price: CurrencyAmount?, text: String?, entities: [MessageTextEntity]?, hidden: Bool, crafted: Bool) -> Saved? {
++        let date = Int32(clamping: Int64(Date().timeIntervalSince1970))
++        let action: TelegramMediaAction
++        var canCraft: Int32?
++        var number: Int32?
++        switch gift {
++        case .generic:
++            action = TelegramMediaAction(action: .starGift(
++                gift: gift, convertStars: nil, text: text, entities: entities, nameHidden: hidden,
++                savedToProfile: true, converted: false, upgraded: false, canUpgrade: false,
++                upgradeStars: nil, isRefunded: false, isPrepaidUpgrade: false, upgradeMessageId: nil,
++                peerId: recipient, senderId: accountId, savedId: nil, prepaidUpgradeHash: nil,
++                giftMessageId: nil, upgradeSeparate: false, isAuctionAcquired: false, toPeerId: recipient, number: nil
++            ))
++        case let .unique(unique):
++            number = unique.number
++            if recipient == accountId, (unique.craftChancePermille ?? 0) > 0 { canCraft = date }
++            action = TelegramMediaAction(action: .starGiftUnique(
++                gift: gift, isUpgrade: false, isTransferred: !crafted, savedToProfile: true,
++                canExportDate: nil, transferStars: nil, isRefunded: false, isPrepaidUpgrade: false,
++                peerId: recipient, senderId: accountId, savedId: nil, resaleAmount: price,
++                canTransferDate: nil, canResaleDate: nil, dropOriginalDetailsStars: nil,
++                assigned: false, fromOffer: false, canCraftAt: canCraft, isCrafted: crafted,
++                text: text, entities: entities, nameHidden: hidden
++            ))
++        }
++        let randomId = Int64.random(in: 1 ... Int64.max)
++        let message = StoreMessage(
++            peerId: recipient, namespace: Namespaces.Message.Local, customStableId: nil,
++            globallyUniqueId: randomId, groupingKey: nil, threadId: nil, timestamp: date,
++            flags: [.TopIndexable], tags: [], globalTags: [], localTags: [], forwardInfo: nil,
++            authorId: accountId, text: "", attributes: [], media: [action]
++        )
++        guard let id = transaction.addMessages([message], location: .Random)[randomId] else { return nil }
++        let item = Saved(
++            gift: gift, reference: .message(messageId: id),
++            fromPeer: hidden ? nil : transaction.getPeer(accountId).flatMap(EnginePeer.init),
++            date: date, text: text, entities: entities, nameHidden: hidden,
++            savedToProfile: true, pinnedToTop: false, convertStars: nil, canUpgrade: false,
++            canExportDate: nil, upgradeStars: nil, transferStars: nil, canTransferDate: nil,
++            canResaleDate: nil, collectionIds: nil, prepaidUpgradeHash: nil, upgradeSeparate: false,
++            dropOriginalDetailsStars: nil, number: number, isRefunded: false, canCraftAt: canCraft
++        )
++        guard let contents = CodableEntry(item), contents.get(Saved.self) != nil else {
++            transaction.deleteMessages([id], forEachMedia: nil)
++            return nil
++        }
++        transaction.addOrMoveToFirstPositionOrderedItemListItem(collectionId: collection, item: OrderedItemListEntry(id: key(id), contents: contents), removeTailIfCountExceeds: nil)
++        if case .notIncluded = transaction.getPeerChatListInclusion(recipient) {
++            transaction.updatePeerChatListInclusion(recipient, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: nil, minTimestamp: nil))
++        }
++        return item
++    }
++
++    private static func purchase(account: Account, recipient: PeerId, gift: StarGift, price: CurrencyAmount, text: String?, entities: [MessageTextEntity]?, hidden: Bool) -> Signal<Bool, NoError> {
++        return account.postbox.transaction { transaction -> Bool in
++            var settings = TelescriptSettings.read(transaction)
++            guard recipient.namespace == Namespaces.Peer.CloudUser, transaction.getPeer(recipient) != nil,
++                  price.amount.nanos == 0, settings.debit(price.amount.value, ton: price.currency == .ton) else { return false }
++            if case let .unique(unique) = gift {
++                for entry in transaction.getOrderedListItems(collectionId: collection) {
++                    if let saved = entry.contents.get(Saved.self), case let .unique(existing) = saved.gift, existing.id == unique.id {
++                        return false
++                    }
++                }
++            }
++            guard store(transaction: transaction, accountId: account.peerId, recipient: recipient, gift: gift, price: price, text: text, entities: entities, hidden: hidden, crafted: false) != nil else { return false }
++            settings.write(transaction)
++            return true
++        }
++    }
++
++    static func craft(transaction: Transaction, accountId: PeerId, references: [StarGiftReference]) -> Result<Saved, CraftStarGiftError> {
++        guard (1 ... 4).contains(references.count), Set(references).count == references.count else { return .failure(.unavailable) }
++        var selected: [StarGift.UniqueGift] = []
++        var keys: [MemoryBuffer] = []
++        var chance = 0
++        for reference in references {
++            guard case let .message(id) = reference, id.peerId == accountId, id.namespace == Namespaces.Message.Local,
++                  let saved = transaction.getOrderedItemListItem(collectionId: collection, itemId: key(id))?.contents.get(Saved.self),
++                  saved.reference == reference, let available = saved.canCraftAt, TimeInterval(available) <= Date().timeIntervalSince1970,
++                  case let .unique(gift) = saved.gift, gift.owner?.peerId == accountId, gift.hostPeerId == nil,
++                  let weight = gift.craftChancePermille, (1 ... 1000).contains(weight),
++                  selected.first.map({ $0.giftId == gift.giftId }) ?? true else { return .failure(.unavailable) }
++            selected.append(gift)
++            keys.append(key(id))
++            chance += Int(weight)
++        }
++        guard let base = selected.first else { return .failure(.unavailable) }
++        // The native failure animation consumes its inputs too. No server references participate.
++        let result: Result<Saved, CraftStarGiftError>
++        if Int.random(in: 1 ... 1000) <= chance {
++            var attributes: [StarGift.UniqueGift.Attribute] = []
++            var hasModel = false
++            for attribute in base.attributes {
++                switch attribute {
++                case let .model(name, file, rarity, _):
++                    attributes.append(.model(name: name, file: file, rarity: rarity, crafted: true))
++                    hasModel = true
++                case .pattern, .backdrop:
++                    let candidates = selected.flatMap { $0.attributes }.filter { $0.attributeType == attribute.attributeType }
++                    attributes.append(candidates.randomElement() ?? attribute)
++                case .originalInfo:
++                    break
++                }
++            }
++            guard hasModel else { return .failure(.unavailable) }
++            let id = Int64.random(in: 1 ... Int64.max)
++            let gift = StarGift.UniqueGift(
++                id: id, giftId: base.giftId, title: base.title, number: base.number, slug: "local-\(id)",
++                owner: .peerId(accountId), attributes: attributes, availability: base.availability,
++                giftAddress: nil, resellAmounts: nil, resellForTonOnly: false, releasedBy: base.releasedBy,
++                valueAmount: nil, valueCurrency: nil, valueUsdAmount: nil, flags: [], themePeerId: nil,
++                peerColor: nil, hostPeerId: nil, minOfferStars: nil, craftChancePermille: nil
++            )
++            guard let output = store(transaction: transaction, accountId: accountId, recipient: accountId, gift: .unique(gift), price: nil, text: nil, entities: nil, hidden: true, crafted: true) else { return .failure(.generic) }
++            result = .success(output)
++        } else {
++            result = .failure(.craftFailed)
++        }
++        for key in keys { transaction.removeOrderedItemListItem(collectionId: collection, itemId: key) }
++        return result
++    }
++
++    public static func resale(account: Account, recipient: PeerId, gift: StarGift.UniqueGift, price: CurrencyAmount, text: String?, entities: [MessageTextEntity]?, hidden: Bool) -> Signal<Never, BuyStarGiftError> {
++        let local = gift.withOwner(.peerId(recipient)).withResellAmounts(nil).withFlags(gift.flags.subtracting([.isMySale, .isFixedSale, .isOnchainSale]))
++        return purchase(account: account, recipient: recipient, gift: .unique(local), price: price, text: text, entities: entities, hidden: hidden)
++        |> castError(BuyStarGiftError.self)
++        |> mapToSignal { success -> Signal<Never, BuyStarGiftError> in
++            return success ? .complete() : .fail(.generic)
++        }
++    }
++
++    public static func send(account: Account, source: BotPaymentInvoiceSource, gift: StarGift.Gift, stars: Int64) -> Signal<SendBotPaymentResult, SendBotPaymentFormError> {
++        guard case let .starGift(hidden, upgrade, peerId, giftId, text, entities) = source, gift.id == giftId else { return .fail(.generic) }
++        let price = CurrencyAmount(amount: StarsAmount(value: stars, nanos: 0), currency: .stars)
++        let selection: Signal<StarGift?, NoError>
++        if upgrade {
++            // Preview metadata is read-only. Never submit an upgrade invoice.
++            selection = _internal_starGiftUpgradePreview(account: account, giftId: giftId)
++            |> map { preview -> StarGift? in
++                guard let attributes = preview?.attributes, let title = gift.title,
++                      let availability = gift.availability, availability.total > 0,
++                      let model = attributes.first(where: { $0.attributeType == .model }),
++                      let backdrop = attributes.first(where: { $0.attributeType == .backdrop }),
++                      let pattern = attributes.first(where: { $0.attributeType == .pattern }) else { return nil }
++                let id = Int64.random(in: 1 ... Int64.max)
++                let issued = Int32(clamping: max(1, Int64(availability.total) - Int64(availability.remains)))
++                return .unique(StarGift.UniqueGift(
++                    id: id, giftId: giftId, title: title, number: issued, slug: "local-\(id)",
++                    owner: .peerId(peerId), attributes: [model, pattern, backdrop],
++                    availability: .init(issued: issued, total: availability.total),
++                    giftAddress: nil, resellAmounts: nil, resellForTonOnly: false, releasedBy: gift.releasedBy,
++                    valueAmount: nil, valueCurrency: nil, valueUsdAmount: nil, flags: [], themePeerId: nil,
++                    peerColor: nil, hostPeerId: nil, minOfferStars: nil, craftChancePermille: nil
++                ))
++            }
++        } else {
++            selection = .single(.generic(gift))
++        }
++        return selection
++        |> take(1)
++        |> mapToSignal { selected -> Signal<Bool, NoError> in
++            guard let selected else { return .single(false) }
++            return purchase(account: account, recipient: peerId, gift: selected, price: price, text: text, entities: entities, hidden: hidden)
++        }
++        |> castError(SendBotPaymentFormError.self)
++        |> mapToSignal { success -> Signal<SendBotPaymentResult, SendBotPaymentFormError> in
++            return success ? .single(.done(receiptMessageId: nil, subscriptionPeerId: nil, uniqueStarGift: nil)) : .fail(.generic)
++        }
++    }
++}
 diff --git a/submodules/TelegramCore/Tests/TelescriptHistoryTests.swift b/submodules/TelegramCore/Tests/TelescriptHistoryTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6956c06213a70fe6214f4557d68a9129d93aec46
+index 0000000000000000000000000000000000000000..a7cad1ed3c9c00e15446c65135bdf4e099633e2a
 --- /dev/null
 +++ b/submodules/TelegramCore/Tests/TelescriptHistoryTests.swift
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,260 @@
 +import XCTest
 +import Postbox
 +@testable import TelegramCore
@@ -20594,6 +21292,8 @@ index 0000000000000000000000000000000000000000..6956c06213a70fe6214f4557d68a9129
 +            settings.keepDeleted = mask & 1 != 0
 +            settings.keepEdits = mask & 2 != 0
 +            settings.showLocalStars = mask & 4 != 0
++            settings.localSpending = mask & 2 != 0
++            settings.nanotons = 123_456_789_012_345
 +            settings.stars = mask == 0 ? 0 : 1_000_000
 +            settings.hideTyping = mask & 4 != 0
 +            settings.showSeconds = mask & 3 != 0
@@ -20618,11 +21318,59 @@ index 0000000000000000000000000000000000000000..6956c06213a70fe6214f4557d68a9129
 +        XCTAssertTrue(settings.keepDeleted)
 +        XCTAssertTrue(settings.keepEdits)
 +        XCTAssertFalse(settings.showLocalStars)
++        XCTAssertFalse(settings.localSpending)
++        XCTAssertEqual(settings.nanotons, 0)
 +        XCTAssertEqual(settings.stars, 100_000)
 +        XCTAssertFalse(settings.hideTyping)
 +        XCTAssertEqual(settings.timePrecision, .standard)
 +        XCTAssertNil(settings.myRating)
 +        XCTAssertNil(settings.otherRating)
++    }
++
++    func testWalletPrecisionAndInsufficientFunds() throws {
++        XCTAssertEqual(TelescriptSettings.parseTON("0,000000001"), 1)
++        XCTAssertEqual(TelescriptSettings.parseTON("1000000"), 1_000_000_000_000_000)
++        for invalid in ["", "-1", "1e9", "0.0000000001", "1.0.0", "1000000.01", "99999999999999999999"] {
++            XCTAssertNil(TelescriptSettings.parseTON(invalid))
++        }
++        var settings = TelescriptSettings()
++        settings.stars = 12
++        settings.nanotons = try XCTUnwrap(TelescriptSettings.parseTON("3.000000005"))
++        XCTAssertFalse(settings.debit(1, ton: false))
++        settings.localSpending = true
++        XCTAssertFalse(settings.debit(-1, ton: true))
++        XCTAssertFalse(settings.debit(13, ton: false))
++        XCTAssertFalse(settings.debit(Int64.max, ton: true))
++        XCTAssertEqual(settings.tonText, "3.000000005")
++        XCTAssertTrue(settings.debit(12, ton: false))
++        XCTAssertTrue(settings.debit(5, ton: true))
++        XCTAssertEqual(settings.tonText, "3")
++        XCTAssertEqual(settings.stars, 0)
++        XCTAssertFalse(settings.debit(1, ton: false))
++    }
++
++    func testLocalReactionUndoAndCraftIsolation() throws {
++        let fixture = try StateSyncFixture(name: "telescript-spending")
++        defer { XCTAssertTrue(fixture.close()) }
++        let peer = StateSyncFixture.userPeerId(123)
++        fixture.seedPeers([StateSyncFixture.makeUser(id: peer, firstName: "Alice")])
++        let id = MessageId(peerId: peer, namespace: Namespaces.Message.Cloud, id: 19)
++        fixture.storeMessage(peerId: peer, id: id.id, timestamp: 120, authorId: peer, text: "Hi", incoming: true)
++        fixture.transaction { transaction in
++            var settings = TelescriptSettings()
++            settings.localSpending = true
++            settings.stars = 20
++            settings.write(transaction)
++            TelescriptReactions.send(transaction: transaction, settings: &settings, id: id, count: 7)
++            XCTAssertFalse(transaction.getMessage(id)?.attributes.contains(where: { $0 is PendingStarsReactionsMessageAttribute }) ?? true)
++        }
++        fixture.transaction { transaction in
++            XCTAssertEqual(TelescriptSettings.read(transaction).stars, 13)
++            XCTAssertTrue(TelescriptReactions.cancel(transaction: transaction, id: id))
++            XCTAssertEqual(TelescriptSettings.read(transaction).stars, 20)
++            let result = TelescriptGifts.craft(transaction: transaction, accountId: StateSyncFixture.accountPeerId, references: [.message(messageId: id)])
++            guard case .failure(.unavailable) = result else { return XCTFail("Cloud gifts must not be consumed") }
++        }
 +    }
 +
 +    func testGhostModeOnlyHidesComposingActivities() {
@@ -20804,30 +21552,36 @@ index fb94ff0693d51541227d59d41c68b76721787488..4a8c0a14a837b15080121d7fdffce165
      public static let savedMessages = renderSettingsIcon(name: "Item List/Icons/SavedMessages", backgroundColors: [colorBlue])
      public static let recentCalls = renderSettingsIcon(name: "Item List/Icons/Phone", backgroundColors: [colorGreen])
 diff --git a/submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift b/submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift
-index f703e613ff770e2dc6d9a15fc1f3198ec11c20ab..5d59b38ba2c0aa8c8b2b13ffbaa1980a862c1e74 100644
+index f703e613ff770e2dc6d9a15fc1f3198ec11c20ab..ef494cc4138d93574803a37b3b5dd9f9b229f0f1 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift
-@@ -61,12 +61,37 @@ public enum ChatInfoData: Equatable {
+@@ -61,12 +61,43 @@ public enum ChatInfoData: Equatable {
      case newThreadInfo
  }
  
-+// Local-only rows never become messages, read markers, or selectable chat content.
++/// Display messages stay out of Postbox history and read-state calculations.
 +public struct TelescriptRow: Equatable {
 +    public let record: TelescriptHistory
-+    public let page: Int
-+    public let precision: TelescriptTimePrecision
-+    public let advance: () -> Void
++    public let message: EngineRawMessage
 +
-+    public init(record: TelescriptHistory, page: Int, precision: TelescriptTimePrecision, advance: @escaping () -> Void) {
++    public init(record: TelescriptHistory, message: EngineRawMessage) {
 +        self.record = record
-+        self.page = page
-+        self.precision = precision
-+        self.advance = advance
++        self.message = message
 +    }
 +
 +    public static func == (lhs: Self, rhs: Self) -> Bool {
-+        return lhs.record == rhs.record && lhs.page == rhs.page && lhs.precision == rhs.precision
++        return lhs.record == rhs.record && lhs.message.author?.id == rhs.message.author?.id
 +    }
++}
++
++private func telescriptChanged(_ lhs: EngineRawMessage, _ rhs: EngineRawMessage) -> Bool {
++    func versions(_ message: EngineRawMessage) -> Int? {
++        return message.attributes.compactMap { ($0 as? TelescriptDisplayAttribute)?.record?.edits.count }.first
++    }
++    func stars(_ message: EngineRawMessage) -> Int32? {
++        return message.attributes.compactMap { ($0 as? PendingStarsReactionsMessageAttribute)?.count }.first
++    }
++    return versions(lhs) != versions(rhs) || stars(lhs) != stars(rhs)
 +}
 +
  public enum ChatHistoryEntry: Identifiable, Comparable {
@@ -20845,7 +21599,7 @@ index f703e613ff770e2dc6d9a15fc1f3198ec11c20ab..5d59b38ba2c0aa8c8b2b13ffbaa1980a
      
      public var stableId: UInt64 {
          switch self {
-@@ -90,6 +115,9 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+@@ -90,6 +121,9 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
              return UInt64(4) << 40
          case .ReplyCountEntry:
              return UInt64(5) << 40
@@ -20855,7 +21609,7 @@ index f703e613ff770e2dc6d9a15fc1f3198ec11c20ab..5d59b38ba2c0aa8c8b2b13ffbaa1980a
          case let .ChatInfoEntry(infoData, _):
              switch infoData {
              case .newThreadInfo:
-@@ -106,7 +134,7 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+@@ -106,7 +140,7 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
              return message.index
          case let .MessageGroupEntry(_, messages, _):
              return messages[messages.count - 1].0.index
@@ -20864,7 +21618,7 @@ index f703e613ff770e2dc6d9a15fc1f3198ec11c20ab..5d59b38ba2c0aa8c8b2b13ffbaa1980a
              return index
          case let .ReplyCountEntry(index, _, _, _):
              return index
-@@ -126,7 +154,7 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+@@ -126,7 +160,7 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
                  return message.index
              case let .MessageGroupEntry(_, messages, _):
                  return messages[0].0.index
@@ -20873,7 +21627,25 @@ index f703e613ff770e2dc6d9a15fc1f3198ec11c20ab..5d59b38ba2c0aa8c8b2b13ffbaa1980a
                  return index
              case let .ReplyCountEntry(index, _, _, _):
                  return index
-@@ -291,6 +319,11 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+@@ -159,7 +193,7 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+                         if lhsPresentationData !== rhsPresentationData {
+                             return false
+                         }
+-                        if lhsMessage.stableVersion != rhsMessage.stableVersion {
++                        if lhsMessage.stableVersion != rhsMessage.stableVersion || telescriptChanged(lhsMessage, rhsMessage) {
+                             return false
+                         }
+                         
+@@ -242,7 +276,7 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+                         if lhsPresentationData !== rhsPresentationData {
+                             return false
+                         }
+-                        if lhsMessage.stableVersion != rhsMessage.stableVersion {
++                        if lhsMessage.stableVersion != rhsMessage.stableVersion || telescriptChanged(lhsMessage, rhsMessage) {
+                             return false
+                         }
+                         if lhsMessage.media.count != rhsMessage.media.count {
+@@ -291,6 +325,11 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
                  } else {
                      return false
                  }
@@ -20885,7 +21657,7 @@ index f703e613ff770e2dc6d9a15fc1f3198ec11c20ab..5d59b38ba2c0aa8c8b2b13ffbaa1980a
              case let .UnreadEntry(lhsIndex, lhsPresentationData):
                  if case let .UnreadEntry(rhsIndex, rhsPresentationData) = rhs, lhsIndex == rhsIndex, lhsPresentationData === rhsPresentationData {
                      return true
-@@ -316,6 +349,9 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+@@ -316,6 +355,9 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
          let lhsIndex = lhs.index
          let rhsIndex = rhs.index
          if lhsIndex == rhsIndex {
@@ -20895,6 +21667,47 @@ index f703e613ff770e2dc6d9a15fc1f3198ec11c20ab..5d59b38ba2c0aa8c8b2b13ffbaa1980a
              return lhs.stableId < rhs.stableId
          } else {
              return lhsIndex < rhsIndex
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
+index 6013f52575888b23cd4854b22a2275c8dd945021..392b586468d5455434583f91a75247f36a562a5f 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
+@@ -2561,6 +2561,10 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+         var bubblelessAuthorOnlyHeader = false
+         var forceReactionsOutside = false
+         var bubbleFill: UIColor?
++        if item.message.attributes.contains(where: { ($0 as? TelescriptDisplayAttribute)?.record?.deleted != nil }) {
++            let colors = item.presentationData.theme.wallpaper.hasWallpaper ? messageTheme.bubble.withWallpaper : messageTheme.bubble.withoutWallpaper
++            bubbleFill = colors.fill.first?.mixedWith(item.presentationData.theme.theme.list.itemDestructiveColor, alpha: 0.12)
++        }
+         var shareButtonOffset: CGPoint?
+         var avatarOffset: CGFloat?
+         var index = 0
+@@ -6633,7 +6637,11 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+             switch action.action {
+                 case .reply:
+                     if let item = self.item {
+-                        item.controllerInteraction.setupReply(item.message.id)
++                        if let record = item.message.attributes.compactMap({ ($0 as? TelescriptDisplayAttribute)?.record }).first, record.deleted != nil {
++                            item.controllerInteraction.replyToTelescript?(record, 0)
++                        } else {
++                            item.controllerInteraction.setupReply(item.message.id)
++                        }
+                     }
+                 case .options:
+                     if let item = self.item {
+@@ -8292,7 +8300,11 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+                             case .none:
+                                 break
+                             case .reply:
+-                                item.controllerInteraction.setupReply(item.message.id)
++                                if let record = item.message.attributes.compactMap({ ($0 as? TelescriptDisplayAttribute)?.record }).first, record.deleted != nil {
++                                    item.controllerInteraction.replyToTelescript?(record, 0)
++                                } else {
++                                    item.controllerInteraction.setupReply(item.message.id)
++                                }
+                             }
+                         }
+                     }
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/ChatMessageDateAndStatusNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/ChatMessageDateAndStatusNode.swift
 index 67774e5c594b7c43e2148ac22f0623be97753ad2..3c5f6773da11fd73618985ff88cd6093baf021dc 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/ChatMessageDateAndStatusNode.swift
@@ -20978,10 +21791,10 @@ index 67774e5c594b7c43e2148ac22f0623be97753ad2..3c5f6773da11fd73618985ff88cd6093
                          }
                          return DateAndStatusVerticalLayout(verticalInset: 0.0, resultingHeight: layoutSize.height, reactionPositions: [])
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
-index bf71cb207328261b644bc13dda3f3563bdb761f8..89a3c265b05300a9305a7994a354138aee2f2307 100644
+index bf71cb207328261b644bc13dda3f3563bdb761f8..2b232ce8d496e144b16808e249d7a42ea4e8be02 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
-@@ -163,7 +163,14 @@ public func stringForMessageTimestampStatus(
+@@ -163,7 +163,21 @@ public func stringForMessageTimestampStatus(
          timestamp = orignalDate
      }
      
@@ -20994,10 +21807,17 @@ index bf71cb207328261b644bc13dda3f3563bdb761f8..89a3c265b05300a9305a7994a354138a
 +    }
 +
 +    var dateText = displayTime(timestamp)
++    if let record = message.attributes.compactMap({ ($0 as? TelescriptDisplayAttribute)?.record }).first {
++        let versions = record.edits.isEmpty ? "" : "v\(record.edits.count + 1) · "
++        if let deleted = record.deleted {
++            return versions + "Удалено · " + associatedData.telescriptTimePrecision.eventTime(deleted.time)
++        }
++        dateText = versions + dateText
++    }
      if timestamp == scheduleWhenOnlineTimestamp {
          dateText = "         "
      }
-@@ -227,15 +234,15 @@ public func stringForMessageTimestampStatus(
+@@ -227,15 +241,15 @@ public func stringForMessageTimestampStatus(
          }
          if isFullEditedDate {
              if dayText.isEmpty {
@@ -21017,180 +21837,6 @@ index bf71cb207328261b644bc13dda3f3563bdb761f8..89a3c265b05300a9305a7994a354138a
      }
      
      var authorTitle = messageTimestampStatusAuthorTitle(context: context, message: message, strings: strings, nameDisplayOrder: nameDisplayOrder)
-diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageItemImpl/Sources/ChatReplyCountItem.swift b/submodules/TelegramUI/Components/Chat/ChatMessageItemImpl/Sources/ChatReplyCountItem.swift
-index 4355105ac7b2402935974cdfd334095eee79dcd4..b9096ab4277800663ce5e222580107a4e4f51eb9 100644
---- a/submodules/TelegramUI/Components/Chat/ChatMessageItemImpl/Sources/ChatReplyCountItem.swift
-+++ b/submodules/TelegramUI/Components/Chat/ChatMessageItemImpl/Sources/ChatReplyCountItem.swift
-@@ -10,11 +10,42 @@ import WallpaperBackgroundNode
- import ChatControllerInteraction
- import ChatMessageItem
- import ChatMessageItemCommon
-+import ChatHistoryEntry
- import StaticGlassBackground
- 
- private let titleFont = UIFont.systemFont(ofSize: 13.0)
- 
-+private extension TelescriptRow {
-+    var versionsTitle: String? {
-+        guard !record.edits.isEmpty else { return nil }
-+        if page == 0 { return "Правки · \(record.edits.count) ›" }
-+        return page == record.edits.count ? "Свернуть" : "Раньше · \(page)/\(record.edits.count) ›"
-+    }
-+
-+    func label(primary: UIColor, secondary: UIColor, accent: UIColor, fontSize: CGFloat) -> NSAttributedString {
-+        let result = NSMutableAttributedString()
-+        func line(_ value: String, font: UIFont, color: UIColor) {
-+            let text = result.length == 0 ? value : "\n" + value
-+            result.append(NSAttributedString(string: text, font: font, textColor: color))
-+        }
-+        if let version = record.version(at: page) {
-+            if record.incoming != false && record.messageId.peerId.namespace != Namespaces.Peer.CloudUser {
-+                line(record.author.replacingOccurrences(of: "\n", with: " "), font: Font.semibold(13.0), color: accent)
-+            }
-+            line(version.text, font: Font.regular(fontSize), color: primary)
-+            if page > 0 {
-+                line("До правки · \(precision.eventTime(version.time))", font: Font.regular(12.0), color: secondary)
-+            }
-+        }
-+        if let deleted = record.deleted {
-+            line("Удалено · \(precision.eventTime(deleted.time))", font: Font.medium(12.0), color: secondary)
-+        }
-+        return result
-+    }
-+}
-+
- public class ChatReplyCountItem: ListViewItem, ChatHistoryItemWithHeaders {
-+    fileprivate let telescript: TelescriptRow?
-     public let index: EngineMessage.Index
-     public let isComments: Bool
-     public let count: Int
-@@ -32,7 +63,8 @@ public class ChatReplyCountItem: ListViewItem, ChatHistoryItemWithHeaders {
-         return AnyEquatable(ChatHistoryItemNeighbor.replyCount(dateHeaderId: self.header.id))
-     }
- 
--    public init(index: EngineMessage.Index, isComments: Bool, count: Int, presentationData: ChatPresentationData, context: AccountContext, controllerInteraction: ChatControllerInteraction) {
-+    public init(index: EngineMessage.Index, isComments: Bool, count: Int, presentationData: ChatPresentationData, context: AccountContext, controllerInteraction: ChatControllerInteraction, telescript: TelescriptRow? = nil) {
-+        self.telescript = telescript
-         self.index = index
-         self.isComments = isComments
-         self.count = count
-@@ -105,6 +137,34 @@ public class ChatReplyCountItemNode: ListViewItemNode {
-         self.canBeUsedAsScrollToItemAnchor = false
-     }
-     
-+    private var historyBubble: UIImageView?
-+    private var versionsButton: UIButton?
-+    private var replyButton: UIButton?
-+
-+    @objc private func showVersion() {
-+        self.item?.telescript?.advance()
-+    }
-+
-+    @objc private func replyToHistory() {
-+        guard let item = self.item, let row = item.telescript else { return }
-+        item.controllerInteraction.replyToTelescript?(row.record, row.page)
-+    }
-+
-+    private func installHistoryButtons() {
-+        guard historyBubble == nil else { return }
-+        let bubble = UIImageView()
-+        self.view.insertSubview(bubble, at: 0)
-+        self.historyBubble = bubble
-+        let versions = UIButton(type: .system)
-+        versions.addTarget(self, action: #selector(showVersion), for: .touchUpInside)
-+        self.view.addSubview(versions)
-+        self.versionsButton = versions
-+        let reply = UIButton(type: .system)
-+        reply.addTarget(self, action: #selector(replyToHistory), for: .touchUpInside)
-+        self.view.addSubview(reply)
-+        self.replyButton = reply
-+    }
-+
-     override public func animateInsertion(_ currentTimestamp: Double, duration: Double, options: ListViewItemAnimationOptions) {
-         super.animateInsertion(currentTimestamp, duration: duration, options: options)
-         
-@@ -131,6 +191,81 @@ public class ChatReplyCountItemNode: ListViewItemNode {
-         let layoutConstants = self.layoutConstants
-         
-         return { [weak self] item, params, dateAtBottom in
-+            if let row = item.telescript {
-+                let presentation = item.presentationData
-+                let theme = presentation.theme.theme
-+                let incoming = row.record.incoming ?? true
-+                let colors = incoming ? theme.chat.message.incoming : theme.chat.message.outgoing
-+                let wallpaper = presentation.theme.wallpaper
-+                let palette = bubbleColorComponents(theme: theme, incoming: incoming, wallpaper: !wallpaper.isEmpty)
-+                let corners = presentation.chatBubbleCorners
-+                let bubble = messageBubbleImage(
-+                    maxCornerRadius: corners.mainRadius, minCornerRadius: corners.auxiliaryRadius,
-+                    incoming: incoming, fillColor: palette.fill.first ?? theme.list.itemBlocksBackgroundColor,
-+                    strokeColor: palette.stroke, neighbors: .none, theme: theme.chat, wallpaper: wallpaper,
-+                    knockout: false, alwaysFillColor: true
-+                )
-+                let label = row.label(primary: colors.primaryTextColor, secondary: colors.secondaryTextColor,
-+                                      accent: colors.accentTextColor, fontSize: presentation.fontSize.baseDisplaySize)
-+                let available = max(1.0, params.width - params.leftInset - params.rightInset)
-+                let width = max(1.0, min(410.0, floor(available * 0.83)) - 30.0)
-+                let (textLayout, applyLabel) = makeLabelLayout(TextNodeLayoutArguments(
-+                    attributedString: label, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end,
-+                    constrainedSize: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude),
-+                    alignment: .natural, cutout: nil, insets: UIEdgeInsets()
-+                ))
-+                let font = Font.medium(13.0)
-+                let versions = row.versionsTitle
-+                let reply = row.record.deleted == nil ? nil : "Ответить"
-+                func actionWidth(_ title: String?) -> CGFloat {
-+                    guard let title else { return 0.0 }
-+                    return min(width, ceil((title as NSString).size(withAttributes: [.font: font]).width) + 6.0)
-+                }
-+                let versionsWidth = actionWidth(versions)
-+                let replyWidth = actionWidth(reply)
-+                let hasBoth = versions != nil && reply != nil
-+                let actionsWidth = versionsWidth + replyWidth + (hasBoth ? 14.0 : 0.0)
-+                let stacked = hasBoth && actionsWidth > width
-+                let contentWidth = max(ceil(textLayout.size.width), stacked ? max(versionsWidth, replyWidth) : actionsWidth)
-+                let textHeight = label.length == 0 ? 0.0 : ceil(textLayout.size.height) + 8.0
-+                let actionHeight: CGFloat = 34.0
-+                let size = CGSize(width: contentWidth + 30.0, height: textHeight + (stacked ? 2.0 : 1.0) * actionHeight + 2.0)
-+                let x = incoming ? params.leftInset + 6.0 : params.width - params.rightInset - 6.0 - size.width
-+                let textX = x + (incoming ? 18.0 : 12.0)
-+                let layout = ListViewItemNodeLayout(
-+                    contentSize: CGSize(width: params.width, height: size.height),
-+                    insets: UIEdgeInsets(top: 2.0 + (dateAtBottom ? layoutConstants.timestampHeaderHeight : 0.0),
-+                                         left: 0.0, bottom: 2.0, right: 0.0)
-+                )
-+                return (layout, { [weak self] in
-+                    guard let self else { return }
-+                    self.item = item
-+                    self.theme = presentation.theme
-+                    self.installHistoryButtons()
-+                    self.historyBubble?.image = bubble
-+                    self.historyBubble?.frame = CGRect(origin: CGPoint(x: x, y: 0.0), size: size)
-+                    let _ = applyLabel()
-+                    self.labelNode.frame = CGRect(origin: CGPoint(x: textX, y: 7.0), size: textLayout.size)
-+                    self.labelNode.isAccessibilityElement = label.length > 0
-+                    self.labelNode.accessibilityLabel = label.string
-+                    func configure(_ button: UIButton?, title: String?, frame: CGRect) {
-+                        guard let button else { return }
-+                        button.isHidden = title == nil
-+                        button.titleLabel?.font = font
-+                        button.setTitle(title, for: .normal)
-+                        button.setTitleColor(colors.accentTextColor, for: .normal)
-+                        button.frame = frame
-+                    }
-+                    configure(self.versionsButton, title: versions, frame: CGRect(
-+                        x: textX, y: textHeight, width: versionsWidth, height: actionHeight
-+                    ))
-+                    configure(self.replyButton, title: reply, frame: CGRect(
-+                        x: textX + contentWidth - replyWidth, y: textHeight + (stacked ? actionHeight : 0.0),
-+                        width: replyWidth, height: actionHeight
-+                    ))
-+                })
-+            }
-+
-             let text: String
-             if item.count == 0 {
-                 text = item.presentationData.strings.Conversation_DiscussionNotStarted
 diff --git a/submodules/TelegramUI/Components/ChatControllerInteraction/Sources/ChatControllerInteraction.swift b/submodules/TelegramUI/Components/ChatControllerInteraction/Sources/ChatControllerInteraction.swift
 index 8ebe8b4a4b2f7ee59200a200010de76400b17915..8542100ba8a397e3a71b2e414322bd9f59480512 100644
 --- a/submodules/TelegramUI/Components/ChatControllerInteraction/Sources/ChatControllerInteraction.swift
@@ -21203,8 +21849,234 @@ index 8ebe8b4a4b2f7ee59200a200010de76400b17915..8542100ba8a397e3a71b2e414322bd9f
      public var feedMentionTapped: ((EngineMessage.Id) -> Void)?
      /// This message's forward header opened its source (reads.md §5: `open_channel` of a source channel).
      public var feedForwardHeaderTapped: ((EngineMessage.Id) -> Void)?
+diff --git a/submodules/TelegramUI/Components/Gifts/GiftSetupScreen/Sources/GiftSelfPurchase.swift b/submodules/TelegramUI/Components/Gifts/GiftSetupScreen/Sources/GiftSelfPurchase.swift
+index 400270531a5267bb20f1c9fb90c9aae4d3a0419b..06995f5263579e42dbea66867f0afe49efceecb8 100644
+--- a/submodules/TelegramUI/Components/Gifts/GiftSetupScreen/Sources/GiftSelfPurchase.swift
++++ b/submodules/TelegramUI/Components/Gifts/GiftSetupScreen/Sources/GiftSelfPurchase.swift
+@@ -64,23 +64,29 @@ public func buyStarGiftForSelf(
+     let source: BotPaymentInvoiceSource = .starGift(hideName: true, includeUpgrade: includeUpgrade, peerId: peerId, giftId: gift.id, text: "", entities: [])
+ 
+     let send: () -> Void = { [weak controller] in
+-        let signal = BotCheckoutController.InputData.fetch(context: context, source: source)
+-        |> `catch` { error -> Signal<BotCheckoutController.InputData, SendBotPaymentFormError> in
+-            switch error {
+-            case .disallowedStarGifts:
+-                return .fail(.disallowedStarGift)
+-            case .starGiftsUserLimit:
+-                return .fail(.starGiftUserLimit)
+-            default:
+-                return .fail(.generic)
++        let signal: Signal<SendBotPaymentResult, SendBotPaymentFormError>
++        if starsContext.isTelescriptLocal {
++            signal = TelescriptGifts.send(account: context.account, source: source, gift: gift, stars: finalPrice)
++        } else {
++            signal = BotCheckoutController.InputData.fetch(context: context, source: source)
++            |> `catch` { error -> Signal<BotCheckoutController.InputData, SendBotPaymentFormError> in
++                switch error {
++                case .disallowedStarGifts:
++                    return .fail(.disallowedStarGift)
++                case .starGiftsUserLimit:
++                    return .fail(.starGiftUserLimit)
++                default:
++                    return .fail(.generic)
++                }
++            }
++            |> mapToSignal { inputData -> Signal<SendBotPaymentResult, SendBotPaymentFormError> in
++                return context.engine.payments.sendStarsPaymentForm(formId: inputData.form.id, source: source)
+             }
+         }
+-        |> mapToSignal { inputData -> Signal<SendBotPaymentResult, SendBotPaymentFormError> in
+-            return context.engine.payments.sendStarsPaymentForm(formId: inputData.form.id, source: source)
+-        }
++        let delivery = signal
+         |> deliverOnMainQueue
+ 
+-        let _ = signal.startStandalone(next: { [weak controller] _ in
++        let _ = delivery.startStandalone(next: { [weak controller] _ in
+             Queue.mainQueue().after(2.5) {
+                 starsContext.load(force: true)
+             }
+@@ -160,7 +166,7 @@ public func buyStarGiftForSelf(
+     }
+ 
+     let confirmed: () -> Void = { [weak controller] in
+-        if let balance = starsContext.currentState?.balance, !(balance < StarsAmount(value: finalPrice, nanos: 0)) {
++        if starsContext.isTelescriptLocal || (starsContext.currentState?.balance ?? .zero) >= StarsAmount(value: finalPrice, nanos: 0) {
+             send()
+             return
+         }
+diff --git a/submodules/TelegramUI/Components/Gifts/GiftSetupScreen/Sources/GiftSetupScreen.swift b/submodules/TelegramUI/Components/Gifts/GiftSetupScreen/Sources/GiftSetupScreen.swift
+index 5467fd3821f37d3d9ed74ae767995c5d9d1d0c42..c9e6501ad60d409bc6e6629b94dcd5b9c7c10c95 100644
+--- a/submodules/TelegramUI/Components/Gifts/GiftSetupScreen/Sources/GiftSetupScreen.swift
++++ b/submodules/TelegramUI/Components/Gifts/GiftSetupScreen/Sources/GiftSetupScreen.swift
+@@ -552,23 +552,29 @@ private final class GiftSetupScreenComponent: Component {
+                 
+                 let completion = component.completion
+                 
+-                let signal = BotCheckoutController.InputData.fetch(context: component.context, source: source)
+-                |> `catch` { error -> Signal<BotCheckoutController.InputData, SendBotPaymentFormError> in
+-                    switch error {
+-                    case .disallowedStarGifts:
+-                        return .fail(.disallowedStarGift)
+-                    case .starGiftsUserLimit:
+-                        return .fail(.starGiftUserLimit)
+-                    default:
+-                        return .fail(.generic)
++                let signal: Signal<SendBotPaymentResult, SendBotPaymentFormError>
++                if starsContext.isTelescriptLocal, case let .starGift(gift, _) = component.subject {
++                    signal = TelescriptGifts.send(account: component.context.account, source: source, gift: gift, stars: finalPrice)
++                } else {
++                    signal = BotCheckoutController.InputData.fetch(context: component.context, source: source)
++                    |> `catch` { error -> Signal<BotCheckoutController.InputData, SendBotPaymentFormError> in
++                        switch error {
++                        case .disallowedStarGifts:
++                            return .fail(.disallowedStarGift)
++                        case .starGiftsUserLimit:
++                            return .fail(.starGiftUserLimit)
++                        default:
++                            return .fail(.generic)
++                        }
++                    }
++                    |> mapToSignal { inputData -> Signal<SendBotPaymentResult, SendBotPaymentFormError> in
++                        return component.context.engine.payments.sendStarsPaymentForm(formId: inputData.form.id, source: source)
+                     }
+                 }
+-                |> mapToSignal { inputData -> Signal<SendBotPaymentResult, SendBotPaymentFormError> in
+-                    return component.context.engine.payments.sendStarsPaymentForm(formId: inputData.form.id, source: source)
+-                }
++                let delivery = signal
+                 |> deliverOnMainQueue
+                                 
+-                let _ = signal.start(next: { [weak self] result in
++                let _ = delivery.start(next: { [weak self] result in
+                     guard let self, let controller = self.environment?.controller(), let navigationController = controller.navigationController as? NavigationController else {
+                         return
+                     }
+@@ -700,7 +706,7 @@ private final class GiftSetupScreenComponent: Component {
+                 })
+             }
+             
+-            if starsState.balance < StarsAmount(value: finalPrice, nanos: 0) {
++            if !starsContext.isTelescriptLocal && starsState.balance < StarsAmount(value: finalPrice, nanos: 0) {
+                 let _ = (self.optionsPromise.get()
+                 |> filter { $0 != nil }
+                 |> take(1)
+diff --git a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewBuyGift.swift b/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewBuyGift.swift
+index 7ff1edc6d67a000e8405a37eb518a537e0e7e784..e43ad9f2355d74f8a7afbfa554e8d6e5e8a09ac8 100644
+--- a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewBuyGift.swift
++++ b/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewBuyGift.swift
+@@ -24,7 +24,8 @@ public func buyStarGiftImpl(
+     purchaseSentFromWallet: (() -> Void)? = nil,
+     completion: @escaping () -> Void
+ ) {
+-    if uniqueGift.flags.contains(.isOnchainSale) {
++    let local = context.starsContext?.isTelescriptLocal == true || context.tonContext?.isTelescriptLocal == true
++    if !local && uniqueGift.flags.contains(.isOnchainSale) {
+         // An on-chain lot cannot go through the resale invoice; it is paid from the user's wallet, and the gift goes
+         // to the recipient's address.
+         buyStarGiftOnchainImpl(
+@@ -72,7 +73,12 @@ public func buyStarGiftImpl(
+             updateProgress(true)
+             
+             let buyGiftImpl: ((String, EnginePeer.Id, CurrencyAmount?, Bool, String?, [MessageTextEntity]?) -> Signal<Never, BuyStarGiftError>)
+-            if let buyGift {
++            if local {
++                buyGiftImpl = { _, peerId, price, hideName, text, entities in
++                    guard let price else { return .fail(.generic) }
++                    return TelescriptGifts.resale(account: context.account, recipient: peerId, gift: uniqueGift, price: price, text: text, entities: entities, hidden: hideName)
++                }
++            } else if let buyGift {
+                 buyGiftImpl = { slug, peerId, price, hideName, text, entities in
+                     return buyGift(slug, peerId, price, hideName, text, entities)
+                 }
+@@ -167,7 +173,9 @@ public func buyStarGiftImpl(
+             })
+         }
+         
+-        if finalPrice.currency == .stars, let starsContext = context.starsContext, let starsState = context.starsContext?.currentState, starsState.balance < finalPrice.amount {
++        if local {
++            proceed()
++        } else if finalPrice.currency == .stars, let starsContext = context.starsContext, let starsState = context.starsContext?.currentState, starsState.balance < finalPrice.amount {
+             let buyStars: () -> Void = {
+                 let _ = (starsTopUpOptions
+                  |> filter { $0 != nil }
+@@ -259,7 +267,7 @@ public func buyStarGiftImpl(
+     }
+     
+     if skipConfirmation {
+-        action(acceptedPrice?.currency ?? .stars, message ?? GiftMessageScreen.Result(hideName: true, text: nil, entities: nil), {})
++        action(acceptedPrice?.currency ?? (local && (uniqueGift.resellForTonOnly || uniqueGift.flags.contains(.isOnchainSale)) ? .ton : .stars), message ?? GiftMessageScreen.Result(hideName: true, text: nil, entities: nil), {})
+     } else {
+         let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: recipientPeerId))
+         |> deliverOnMainQueue).start(next: { peer in
+@@ -271,7 +279,7 @@ public func buyStarGiftImpl(
+ 
+                 // A Stars listing paid in Grams is paid from the wallet (`stars_resale_ton_topup_enabled`): the
+                 // confirmation shows the wallet's balance and the server's quote, asked for once Grams are chosen.
+-                let paysGramsFromWallet = canPayStarsResaleWithWalletGrams(context: context, gift: uniqueGift, recipientPeerId: recipientPeerId)
++                let paysGramsFromWallet = !local && canPayStarsResaleWithWalletGrams(context: context, gift: uniqueGift, recipientPeerId: recipientPeerId)
+                 let walletQuote = Atomic<Int64?>(value: nil)
+                 var tonPrice: Signal<Int64?, NoError>?
+                 if paysGramsFromWallet {
+@@ -315,7 +323,7 @@ public func buyStarGiftImpl(
+                     showAttributes: showAttributes,
+                     peer: peer,
+                     animateBalanceOverlay: showAttributes,
+-                    tonBalance: paysGramsFromWallet ? giftGramsBalance(context: context) : nil,
++                    tonBalance: (local || paysGramsFromWallet) ? giftGramsBalance(context: context) : nil,
+                     tonPrice: tonPrice,
+                     autoDismissOnCommit: false,
+                     navigationController: controller.navigationController as? NavigationController,
+diff --git a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewOnchainSale.swift b/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewOnchainSale.swift
+index 371f5505635c7754c409b8dfab5d5e697123510a..3807df745c2363eaf3192ce5c164aaec6019fdf2 100644
+--- a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewOnchainSale.swift
++++ b/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewOnchainSale.swift
+@@ -157,8 +157,9 @@ public func giftGramsBalance(context: AccountContext) -> Signal<Int64, NoError>
+             walletContext.state
+             |> map { $0.balance.currentValue ?? 0 }
+         } ?? .single(0)
+-        return combineLatest(wallet, earnings)
+-        |> map { wallet, earnings -> Int64 in
++        return combineLatest(wallet, earnings, TelescriptSettings.observe(context.account))
++        |> map { wallet, earnings, settings -> Int64 in
++            if settings.localSpending { return settings.nanotons }
+             // Keeps the earnings context, which loads and updates the earnings, alive while the balance is observed.
+             let _ = earningsContext
+             return wallet + earnings
+diff --git a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift b/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift
+index a6a0e889e37632fb12fe36f287b8aa8bd36c47b3..16682440cad4345992a05a3fb2cfc1c9bc442974 100644
+--- a/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift
++++ b/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift
+@@ -2824,7 +2824,8 @@ private final class GiftViewSheetContent: CombinedComponent {
+             let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
+             let giftTitle = "\(uniqueGift.title) #\(formatCollectibleNumber(uniqueGift.number, dateTimeFormat: presentationData.dateTimeFormat))"
+             
+-            if let resellTooEarlyTimestamp = self.resellTooEarlyTimestamp {
++            let localPurchase = context.starsContext?.isTelescriptLocal == true || context.tonContext?.isTelescriptLocal == true
++            if !localPurchase, let resellTooEarlyTimestamp = self.resellTooEarlyTimestamp {
+                 let dateString = stringForFullDate(timestamp: resellTooEarlyTimestamp, strings: presentationData.strings, dateTimeFormat: presentationData.dateTimeFormat)
+                 let alertController = textAlertController(
+                     context: context,
+@@ -2839,7 +2840,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+                 return
+             }
+             
+-            guard self.buyForm != nil || uniqueGift.flags.contains(.isOnchainSale) else {
++            guard localPurchase || self.buyForm != nil || uniqueGift.flags.contains(.isOnchainSale) else {
+                 let alertController = textAlertController(
+                     context: context,
+                     title: nil,
+@@ -2888,7 +2889,7 @@ private final class GiftViewSheetContent: CombinedComponent {
+                         return
+                     }
+                     
+-                    if uniqueGift.flags.contains(.isOnchainSale) {
++                    if !localPurchase && uniqueGift.flags.contains(.isOnchainSale) {
+                         // The purchase is only sent: the "purchase sent" toast already says the gift arrives once the
+                         // network confirms it, so there is nothing to celebrate or navigate to yet.
+                         controller.onchainPurchaseSent?(uniqueGift)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift
-index 31b6b81cf3b38d872701af5615833103bfb24715..37d5e39386c8cc285cf4e502ef25508490ce7dfc 100644
+index 31b6b81cf3b38d872701af5615833103bfb24715..93fb024ab044a1875cf169ce7362849dc4d84345 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift
 @@ -955,7 +955,7 @@ public func peerInfoScreenSettingsData(context: AccountContext, peerId: EnginePe
@@ -21216,7 +22088,19 @@ index 31b6b81cf3b38d872701af5615833103bfb24715..37d5e39386c8cc285cf4e502ef255084
      } else {
          starsState = .single(nil)
      }
-@@ -997,7 +997,7 @@ public func peerInfoScreenSettingsData(context: AccountContext, peerId: EnginePe
+@@ -968,8 +968,9 @@ public func peerInfoScreenSettingsData(context: AccountContext, peerId: EnginePe
+ 
+     let walletBalance: Signal<Int64?, NoError>
+     if let walletContext = context.walletContext {
+-        walletBalance = walletContext.state
+-        |> map { state -> Int64? in
++        walletBalance = combineLatest(walletContext.state, TelescriptSettings.observe(context.account))
++        |> map { state, settings -> Int64? in
++            if settings.localSpending { return settings.nanotons }
+             guard case .wallet = state.phase else {
+                 return nil
+             }
+@@ -997,7 +998,7 @@ public func peerInfoScreenSettingsData(context: AccountContext, peerId: EnginePe
      }
      
      return combineLatest(
@@ -21225,7 +22109,7 @@ index 31b6b81cf3b38d872701af5615833103bfb24715..37d5e39386c8cc285cf4e502ef255084
          accountsAndPeers,
          activeSessionsContextAndCount,
          privacySettings,
-@@ -1025,7 +1025,8 @@ public func peerInfoScreenSettingsData(context: AccountContext, peerId: EnginePe
+@@ -1025,7 +1026,8 @@ public func peerInfoScreenSettingsData(context: AccountContext, peerId: EnginePe
          businessConnectedBot,
          walletBalance
      )
@@ -21235,7 +22119,7 @@ index 31b6b81cf3b38d872701af5615833103bfb24715..37d5e39386c8cc285cf4e502ef255084
          let (notificationExceptions, notificationsAuthorizationStatus, notificationsWarningSuppressed, contactsWarning) = notifications
          let (featuredStickerPacks, archivedStickerPacks) = stickerPacks
          
-@@ -1078,7 +1079,7 @@ public func peerInfoScreenSettingsData(context: AccountContext, peerId: EnginePe
+@@ -1078,7 +1080,7 @@ public func peerInfoScreenSettingsData(context: AccountContext, peerId: EnginePe
              peer: peer.flatMap(EnginePeer.init),
              chatPeer: peer.flatMap(EnginePeer.init),
              savedMessagesPeer: nil,
@@ -21244,7 +22128,19 @@ index 31b6b81cf3b38d872701af5615833103bfb24715..37d5e39386c8cc285cf4e502ef255084
              firstWelcomeMessageText: nil,
              status: nil,
              peerNotificationSettings: nil,
-@@ -1596,7 +1597,7 @@ public func peerInfoScreenData(
+@@ -1580,8 +1582,9 @@ public func peerInfoScreenData(
+             
+             let walletBalance: Signal<Int64?, NoError>
+             if isMyProfile, peerId == context.account.peerId, let walletContext = context.walletContext {
+-                walletBalance = walletContext.state
+-                |> map { state -> Int64? in
++                walletBalance = combineLatest(walletContext.state, TelescriptSettings.observe(context.account))
++                |> map { state, settings -> Int64? in
++                    if settings.localSpending { return settings.nanotons }
+                     guard case .wallet = state.phase,
+                           WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable else {
+                         return nil
+@@ -1596,7 +1599,7 @@ public func peerInfoScreenData(
              let forcedLinkedCommunityId = Atomic<EnginePeer.Id?>(value: nil)
              
              return combineLatest(
@@ -21253,17 +22149,40 @@ index 31b6b81cf3b38d872701af5615833103bfb24715..37d5e39386c8cc285cf4e502ef255084
                  peerInfoAvailableMediaPanes(context: context, peerId: peerId, chatLocation: chatLocation, isMyProfile: isMyProfile, chatLocationContextHolder: chatLocationContextHolder, sharedMediaFromForumTopic: sharedMediaFromForumTopic),
                  context.engine.data.subscribe(TelegramEngine.EngineData.Item.NotificationSettings.Global()),
                  secretChatKeyFingerprint,
-@@ -1619,7 +1620,8 @@ public func peerInfoScreenData(
+@@ -1617,15 +1620,16 @@ public func peerInfoScreenData(
+                 premiumGiftOptions,
+                 webAppPermissions,
                  savedMusicContext.state,
-                 combineLatest(businessConnectedBot, walletBalance, agentState)
+-                combineLatest(businessConnectedBot, walletBalance, agentState)
++                combineLatest(businessConnectedBot, walletBalance, agentState, TelescriptGifts.hasGifts(account: context.account, peerId: peerId))
              )
 -            |> mapToSignal { peerView, availablePanes, globalNotificationSettings, encryptionKeyFingerprint, status, hasStories, hasStoryArchive, recommendedBots, accountIsPremium, savedMessagesPeer, hasSavedMessagesChats, hasSavedMessages, hasSavedMessageTags, hasBotPreviewItems, personalChannel, privacySettings, starsRevenueContextAndState, revenueContextAndState, premiumGiftOptions, webAppPermissions, savedMusicState, businessConnectedBotAndWalletBalanceAndAgentState -> Signal<PeerInfoScreenData, NoError> in
+-                let (businessConnectedBot, walletBalance, agentState) = businessConnectedBotAndWalletBalanceAndAgentState
 +            |> mapToSignal { profile, availablePanes, globalNotificationSettings, encryptionKeyFingerprint, status, hasStories, hasStoryArchive, recommendedBots, accountIsPremium, savedMessagesPeer, hasSavedMessagesChats, hasSavedMessages, hasSavedMessageTags, hasBotPreviewItems, personalChannel, privacySettings, starsRevenueContextAndState, revenueContextAndState, premiumGiftOptions, webAppPermissions, savedMusicState, businessConnectedBotAndWalletBalanceAndAgentState -> Signal<PeerInfoScreenData, NoError> in
 +                let (peerView, displayCachedData) = profile
-                 let (businessConnectedBot, walletBalance, agentState) = businessConnectedBotAndWalletBalanceAndAgentState
++                let (businessConnectedBot, walletBalance, agentState, localGifts) = businessConnectedBotAndWalletBalanceAndAgentState
                  var availablePanes = availablePanes
                  if isMyProfile {
-@@ -1762,7 +1764,7 @@ public func peerInfoScreenData(
+                     availablePanes?.insert(.stories, at: 0)
+-                    if availablePanes != nil, profileGiftsContext != nil, let cachedData = peerView.cachedData as? CachedUserData {
+-                        if let starGiftsCount = cachedData.starGiftsCount, starGiftsCount > 0 {
++                    if availablePanes != nil, profileGiftsContext != nil {
++                        if localGifts || ((peerView.cachedData as? CachedUserData)?.starGiftsCount ?? 0) > 0 {
+                             availablePanes?.insert(.gifts, at: 1)
+                         }
+                     }
+@@ -1637,8 +1641,8 @@ public func peerInfoScreenData(
+                         availablePanes?.insert(.stories, at: 0)
+                     }
+                     
+-                    if availablePanes != nil, profileGiftsContext != nil, let cachedData = peerView.cachedData as? CachedUserData, peerView.peerId != context.account.peerId {
+-                        if let starGiftsCount = cachedData.starGiftsCount, starGiftsCount > 0 {
++                    if availablePanes != nil, profileGiftsContext != nil, peerView.peerId != context.account.peerId {
++                        if localGifts || ((peerView.cachedData as? CachedUserData)?.starGiftsCount ?? 0) > 0 {
+                             availablePanes?.insert(.gifts, at: hasStories ? 1 : 0)
+                         }
+                     }
+@@ -1762,7 +1766,7 @@ public func peerInfoScreenData(
                          peer: peer.flatMap(EnginePeer.init),
                          chatPeer: peerView.peers[peerId].flatMap(EnginePeer.init),
                          savedMessagesPeer: savedMessagesPeer,
@@ -21373,8 +22292,60 @@ index 8bc9fd970b4615ddcea86eb9f4b7848b227c6931..169af96e514f25564eca88d407bb3939
                  |> deliverOnMainQueue).start(next: { [weak self] state in
                      guard let self else {
                          return
+diff --git a/submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletScreen.swift b/submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletScreen.swift
+index 8b318830f3266cfbd74715f45dcab11a3490b5aa..7af96af4ce64d866b9811b9479575bbcfdd8f5d5 100644
+--- a/submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletScreen.swift
++++ b/submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletScreen.swift
+@@ -828,6 +828,7 @@ private final class WalletScreenComponent: Component {
+ 
+         private var walletContext: WalletContext?
+         private var walletState: WalletContext.State?
++        private var localDisplayBalance: Int64?
+         private var walletStateDisposable: Disposable?
+         private var suppressedCollectibleAddresses = Set<String>()
+         private var suppressedCollectiblesWalletAddress: String?
+@@ -3612,7 +3613,7 @@ private final class WalletScreenComponent: Component {
+                 transition: transition,
+                 component: AnyComponent(WalletNavigationBalanceComponent(
+                     theme: environment.theme,
+-                    balance: self.displayBalance,
++                    balance: self.localDisplayBalance ?? self.displayBalance,
+                     fiatCurrency: self.walletState?.fiat.selectedCurrency ?? .usd,
+                     fiatRate: self.walletState?.fiat.selectedRate,
+                     dateTimeFormat: environment.dateTimeFormat
+@@ -3741,8 +3742,11 @@ private final class WalletScreenComponent: Component {
+                 self.isUpdatingStaking = false
+                 self.stakingUpdatesDisposable.set(nil)
+                 self.subscribeToStaking(component: component)
+-                self.walletStateDisposable = (subscribedContext.state
+-                |> deliverOnMainQueue).start(next: { [weak self] walletState in
++                let localBalance = TelescriptSettings.observe(component.context.account)
++                |> map { settings -> Int64? in settings.localSpending ? settings.nanotons : nil }
++                |> distinctUntilChanged
++                self.walletStateDisposable = (combineLatest(subscribedContext.state, localBalance)
++                |> deliverOnMainQueue).start(next: { [weak self] walletState, localBalance in
+                     guard let self, self.walletContext === subscribedContext else {
+                         return
+                     }
+@@ -3762,6 +3766,7 @@ private final class WalletScreenComponent: Component {
+                     self.updateSuppressedCollectibles(walletState)
+                     self.observePendingTransfers(walletState)
+                     let newCardError = walletState.cardStickerSaveError != self.walletState?.cardStickerSaveError
++                    self.localDisplayBalance = localBalance
+                     self.walletState = walletState
+                     if newCardError, let error = walletState.cardStickerSaveError { self.presentCardSaveError(error) }
+                     if previousPhase != walletState.phase || previousWalletAddress != walletState.walletAddress {
+@@ -3942,7 +3947,7 @@ private final class WalletScreenComponent: Component {
+                 transition: transition,
+                 component: AnyComponent(WalletCardComponent(
+                     theme: environment.theme,
+-                    balance: self.displayBalance,
++                    balance: self.localDisplayBalance ?? self.displayBalance,
+                     fiatCurrency: fiatCurrency,
+                     fiatRate: fiatRate,
+                     dateTimeFormat: environment.dateTimeFormat,
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
-index fe873b27d659376f4d24fec316805f714ea34d7f..5ca8882210de5bcdbaf2ea9f456a20a8805efc0c 100644
+index fe873b27d659376f4d24fec316805f714ea34d7f..d43f6918f744fc21b0a358df34c0ea3061a1feba 100644
 --- a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
 @@ -16,7 +16,6 @@ import TextNodeWithEntities
@@ -21385,17 +22356,74 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..5ca8882210de5bcdbaf2ea9f456a20a8
  import PresentationDataUtils
  import ChatPresentationInterfaceState
  
-@@ -69,6 +68,10 @@ extension ChatControllerImpl {
+@@ -31,6 +30,27 @@ extension ChatControllerImpl {
+         
+         let recognizer: TapLongTapOrDoubleTapGestureRecognizer? = anyRecognizer as? TapLongTapOrDoubleTapGestureRecognizer
+         let gesture: ContextGesture? = anyRecognizer as? ContextGesture
++        let archive = message.attributes.compactMap { ($0 as? TelescriptDisplayAttribute)?.record }.first
++        if let archive, archive.deleted != nil {
++            var items: [ContextMenuItem] = [.action(ContextMenuActionItem(
++                text: presentationData.strings.Conversation_ContextMenuReply,
++                icon: { theme in UIImage(systemName: "arrowshape.turn.up.left")?.withTintColor(theme.contextMenu.primaryColor, renderingMode: .alwaysOriginal) },
++                action: { [weak self] _, finish in
++                    finish(.dismissWithoutContent)
++                    self?.controllerInteraction?.replyToTelescript?(archive, 0)
++                }
++            ))]
++            if !archive.edits.isEmpty {
++                items.append(self.telescriptHistoryItem(messageId: archive.messageId))
++            }
++            let point = location ?? CGPoint(x: frame.midX, y: frame.midY)
++            let source = ChatMessageContextLocationContentSource(controller: self, location: node.view.convert(point, to: nil))
++            let actions = ContextController.Items(content: .list(items))
++            let controller = makeContextController(presentationData: presentationData, source: .location(source), items: .single(actions), recognizer: recognizer, gesture: gesture)
++            self.currentContextController = controller
++            self.window?.presentInGlobalOverlay(controller)
++            return
++        }
+         if let messages = self.chatDisplayNode.historyNode.messageGroupInCurrentHistoryView(message.id) {
+             (self.view.window as? WindowHost)?.cancelInteractiveKeyboardGestures()
+             self.chatDisplayNode.cancelInteractiveKeyboardGestures()
+@@ -69,6 +89,10 @@ extension ChatControllerImpl {
                      if itemList.isEmpty {
                          return
                      }
 +                    if message.id.namespace == Namespaces.Message.Cloud, !topMessage.isCopyProtected(),
-+                       message.attributes.contains(where: { $0 is EditedMessageAttribute }) {
++                       archive?.edits.isEmpty == false {
 +                        actions.content = .list(itemList + [self.telescriptHistoryItem(messageId: message.id)])
 +                    }
                  case .custom, .twoLists:
                      break
                  }
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerPaidMessage.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerPaidMessage.swift
+index 6b6a2d35158ab30ae5ae4f83312d59b70d4ff35c..7cf0568948fd83d17bdef822ce578957898fed8a 100644
+--- a/submodules/TelegramUI/Sources/Chat/ChatControllerPaidMessage.swift
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerPaidMessage.swift
+@@ -12,6 +12,7 @@ import AnimatedTextComponent
+ import ChatMessagePaymentAlertController
+ import TelegramPresentationData
+ import TelegramNotices
++import PresentationDataUtils
+ 
+ extension ChatControllerImpl {
+     func presentPaidMessageAlertIfNeeded(count: Int32 = 1, forceDark: Bool = false, alwaysAsk: Bool = false, completion: @escaping (Bool) -> Void) {
+@@ -31,6 +32,16 @@ extension ChatControllerImpl {
+                 guard let self, let starsContext = self.context.starsContext else {
+                     return
+                 }
++                if starsContext.isTelescriptLocal {
++                    if let balance = starsContext.currentState?.balance, balance.value >= totalAmount {
++                        completion(false)
++                    } else {
++                        self.present(textAlertController(context: self.context, title: nil, text: "Недостаточно локальных звёзд", actions: [
++                            TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_OK, action: {})
++                        ]), in: .window(.root))
++                    }
++                    return
++                }
+                 if !alwaysAsk, let dismissedAmount, dismissedAmount == sendPaidMessageStars.value, let currentState = starsContext.currentState, currentState.balance.value > totalAmount {
+                     if count < 3 && totalAmount < 100 {
+                         completion(false)
 diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
 index 51ea8df48173b5d055124954a6daafd2b450f026..dbd4b645eece1bf79ad5e109b85e14fe3a8bbe9a 100644
 --- a/submodules/TelegramUI/Sources/ChatController.swift
@@ -21488,24 +22516,18 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..dbd4b645eece1bf79ad5e109b85e14fe
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
-index 0a9ca111af541870b692e80e748ce96e517340a0..18dae26fd4ed6b11456325faaa4dc3575bf2e9b4 100644
+index 0a9ca111af541870b692e80e748ce96e517340a0..7dd0f42a9ac0ba0f6b1f7d46d6dcb13988a547c4 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
-@@ -61,6 +61,75 @@ func isUndisplayedForumTopicRoot(_ message: Message, location: ChatLocation, add
+@@ -61,6 +61,64 @@ func isUndisplayedForumTopicRoot(_ message: Message, location: ChatLocation, add
      return false
  }
  
-+struct TelescriptSelection: Equatable {
-+    let id: MessageId
-+    let page: Int
-+}
-+
-+// Merge into the display list only. Never put archived ids into the Postbox history,
-+// the read-state pipeline or a real message's attributes.
++// Merge archived text into the display list only, retaining its original sort index.
 +private func insertTelescriptRows(
-+    _ rows: [TelescriptRow], into entries: inout [ChatHistoryEntry],
++    _ rows: [TelescriptHistory], into entries: inout [ChatHistoryEntry],
 +    view: MessageHistoryView, presentationData: ChatPresentationData,
-+    pendingRemovedMessages: Set<MessageId>
++    chatPeer: Peer?, accountPeer: EnginePeer?, pendingRemovedMessages: Set<MessageId>
 +) {
 +    guard !rows.isEmpty, !view.isLoading, view.tag == nil else { return }
 +    let lowerBounded = view.earlierId != nil || view.holeEarlier
@@ -21513,39 +22535,34 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..18dae26fd4ed6b11456325faaa4dc357
 +    if view.entries.isEmpty && (lowerBounded || upperBounded) { return }
 +
 +    let present = Set(view.entries.map { $0.message.id })
-+    var anchors: [MessageId: MessageIndex] = [:]
-+    for entry in entries {
-+        switch entry {
-+        case let .MessageEntry(message, _, _, _, _, _):
-+            if !message.isCopyProtected() {
-+                anchors[message.id] = message.index
-+            }
-+        case let .MessageGroupEntry(_, messages, _):
-+            for (message, _, _, _, _) in messages where !message.isCopyProtected() {
-+                anchors[message.id] = entry.index
-+            }
-+        default:
-+            break
-+        }
-+    }
-+
 +    var additions: [ChatHistoryEntry] = []
-+    for row in rows {
-+        let record = row.record
++    for record in rows {
 +        let id = record.messageId
-+        guard !pendingRemovedMessages.contains(id) else { continue }
-+        let index: MessageIndex
-+        if record.deleted != nil {
-+            // Ordered-list and history views can arrive in either order for the same delete.
-+            guard !present.contains(id), anchors[id] == nil else { continue }
-+            index = MessageIndex(id: id, timestamp: record.sentAt)
-+            if lowerBounded, let first = view.entries.first, index < first.index { continue }
-+            if upperBounded, let last = view.entries.last, index > last.index { continue }
-+        } else {
-+            guard let anchor = anchors[id], present.contains(id) else { continue }
-+            index = anchor
++        guard let deleted = record.deleted, !pendingRemovedMessages.contains(id), !present.contains(id) else { continue }
++        let index = MessageIndex(id: id, timestamp: record.sentAt)
++        if lowerBounded, let first = view.entries.first, index < first.index { continue }
++        if upperBounded, let last = view.entries.last, index > last.index { continue }
++
++        let incoming = record.incoming ?? true
++        var peers = SimpleDictionary<PeerId, Peer>()
++        if let chatPeer { peers[chatPeer.id] = chatPeer }
++        if let accountPeer { peers[accountPeer.id] = accountPeer._asPeer() }
++        if let authorId = record.authorId, peers[authorId] == nil {
++            peers[authorId] = view.entries.lazy.compactMap { $0.message.peers[authorId] }.first
 +        }
-+        additions.append(.TelescriptEntry(index, row, presentationData))
++        let authorId = record.authorId ?? (incoming ? id.peerId : accountPeer?.id)
++        let message = Message(
++            stableId: UInt32(bitPattern: id.id) | 0x80000000, stableVersion: 0,
++            id: MessageId(peerId: id.peerId, namespace: -13_505, id: id.id),
++            globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: record.threadId,
++            timestamp: record.sentAt, flags: incoming ? [.Incoming] : [],
++            tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil,
++            author: authorId.flatMap { peers[$0] }, text: deleted.text,
++            attributes: [TelescriptDisplayAttribute(record)], media: [], peers: peers,
++            associatedMessages: SimpleDictionary<MessageId, Message>(), associatedMessageIds: [],
++            associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:]
++        )
++        additions.append(.TelescriptEntry(index, TelescriptRow(record: record, message: message), presentationData))
 +    }
 +    guard !additions.isEmpty else { return }
 +    // Leave the relative order of service entries, albums and sponsored items intact.
@@ -21567,26 +22584,48 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..18dae26fd4ed6b11456325faaa4dc357
  func chatHistoryEntriesForView(
      currentState: ChatHistoryEntriesForViewState,
      context: AccountContext,
-@@ -80,6 +149,7 @@ func chatHistoryEntriesForView(
+@@ -80,6 +138,8 @@ func chatHistoryEntriesForView(
      skipViewOnceMedia: Bool,
      pendingUnpinnedAllMessages: Bool,
      pendingRemovedMessages: Set<MessageId>,
-+    telescriptRows: [TelescriptRow],
++    telescriptReactions: [MessageId: Int32],
++    telescriptRows: [TelescriptHistory],
      associatedData: ChatMessageItemAssociatedData,
      updatingMedia: [MessageId: ChatUpdatingMessageMedia],
      customChannelDiscussionReadState: MessageId?,
-@@ -783,6 +853,9 @@ func chatHistoryEntriesForView(
+@@ -169,8 +229,20 @@ func chatHistoryEntriesForView(
+     }
+     
+     var count = 0
++    var versions: [MessageId: TelescriptHistory] = [:]
++    if !associatedData.isCopyProtectionEnabled {
++        for record in telescriptRows where record.deleted == nil && !record.edits.isEmpty {
++            versions[record.messageId] = record
++        }
++    }
+     loop: for entry in view.entries {
+         var message = entry.message.withAppliedEphemeralReplacementMessage()
++        if let count = telescriptReactions[message.id] {
++            message = TelescriptReactions.display(message, accountId: context.account.peerId, count: count)
++        }
++        if let record = versions[message.id], !message.isCopyProtected() {
++            message = message.withUpdatedAttributes(message.attributes + [TelescriptDisplayAttribute(record)])
++        }
+         var isRead = entry.isRead
+         
+         var pinToTop = false
+@@ -783,6 +855,9 @@ func chatHistoryEntriesForView(
              }
          }
      }
 +    if !associatedData.isCopyProtectionEnabled {
-+        insertTelescriptRows(telescriptRows, into: &entries, view: view, presentationData: presentationData, pendingRemovedMessages: pendingRemovedMessages)
++        insertTelescriptRows(telescriptRows, into: &entries, view: view, presentationData: presentationData, chatPeer: chatPeer, accountPeer: associatedData.accountPeer, pendingRemovedMessages: pendingRemovedMessages)
 +    }
      if addBotForumHeader {
          if let subject, case .pinnedMessages = subject {
          } else {
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
-index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..2c89b79dedaeece2a8dffe15b9383b5e6c8b42e6 100644
+index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..89b2d9dbb4a21ee55eed96cf208e447850bad1be 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 @@ -14,7 +14,6 @@ import Emoji
@@ -21641,27 +22680,29 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..2c89b79dedaeece2a8dffe15b9383b5e
          }
      }
      for i in (0 ..< view.originalView.entries.count).reversed() {
-@@ -278,6 +284,9 @@ private func mappedInsertEntries(context: AccountContext, chatLocation: ChatLoca
+@@ -278,6 +284,10 @@ private func mappedInsertEntries(context: AccountContext, chatLocation: ChatLoca
                          item = ListMessageItem(presentationData: presentationData, systemStyle: systemStyle, context: context, chatLocation: chatLocation, interaction: ListMessageItemInteraction(controllerInteraction: controllerInteraction), message: messages[0].0, selection: .none, displayHeader: false)
                  }
                  return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
-+            case let .TelescriptEntry(index, row, presentationData):
-+                let item = ChatReplyCountItem(index: index, isComments: false, count: 0, presentationData: presentationData, context: context, controllerInteraction: controllerInteraction, telescript: row)
++            case let .TelescriptEntry(_, row, presentationData):
++                let attributes = ChatMessageEntryAttributes(rank: nil, isContact: false, contentTypeHint: .generic, updatingMedia: nil, isPlaying: false, isCentered: false, authorStoryStats: nil, displayContinueThreadFooter: false, pinToTop: false)
++                let item = ChatMessageItemImpl(presentationData: presentationData, context: context, chatLocation: chatLocation, associatedData: associatedData, controllerInteraction: controllerInteraction, content: .message(message: row.message, read: true, selection: .none, attributes: attributes, location: nil), disableDate: disableFloatingDateHeaders)
 +                return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
              case let .UnreadEntry(_, presentationData):
                  return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatUnreadItem(index: entry.entry.index, presentationData: presentationData, controllerInteraction: controllerInteraction, context: context), directionHint: entry.directionHint)
              case let .ReplyCountEntry(_, isComments, count, presentationData):
-@@ -333,6 +342,9 @@ private func mappedUpdateEntries(context: AccountContext, chatLocation: ChatLoca
+@@ -333,6 +343,10 @@ private func mappedUpdateEntries(context: AccountContext, chatLocation: ChatLoca
                          item = ListMessageItem(presentationData: presentationData, systemStyle: systemStyle, context: context, chatLocation: chatLocation, interaction: ListMessageItemInteraction(controllerInteraction: controllerInteraction), message: messages[0].0, selection: .none, displayHeader: false)
                  }
                  return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
-+            case let .TelescriptEntry(index, row, presentationData):
-+                let item = ChatReplyCountItem(index: index, isComments: false, count: 0, presentationData: presentationData, context: context, controllerInteraction: controllerInteraction, telescript: row)
++            case let .TelescriptEntry(_, row, presentationData):
++                let attributes = ChatMessageEntryAttributes(rank: nil, isContact: false, contentTypeHint: .generic, updatingMedia: nil, isPlaying: false, isCentered: false, authorStoryStats: nil, displayContinueThreadFooter: false, pinToTop: false)
++                let item = ChatMessageItemImpl(presentationData: presentationData, context: context, chatLocation: chatLocation, associatedData: associatedData, controllerInteraction: controllerInteraction, content: .message(message: row.message, read: true, selection: .none, attributes: attributes, location: nil), disableDate: disableFloatingDateHeaders)
 +                return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
              case let .UnreadEntry(_, presentationData):
                  return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatUnreadItem(index: entry.entry.index, presentationData: presentationData, controllerInteraction: controllerInteraction, context: context), directionHint: entry.directionHint)
              case let .ReplyCountEntry(_, isComments, count, presentationData):
-@@ -395,7 +407,8 @@ private func extractAssociatedData(
+@@ -395,7 +409,8 @@ private func extractAssociatedData(
      isInline: Bool,
      showSensitiveContent: Bool,
      isSuspiciousPeer: Bool,
@@ -21671,7 +22712,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..2c89b79dedaeece2a8dffe15b9383b5e
  ) -> ChatMessageItemAssociatedData {
      var automaticDownloadPeerId: EnginePeer.Id?
      var automaticMediaDownloadPeerType: MediaAutoDownloadPeerType = .channel
-@@ -456,7 +469,7 @@ private func extractAssociatedData(
+@@ -456,7 +471,7 @@ private func extractAssociatedData(
          automaticDownloadPeerId = message.peerId
      }
      
@@ -21680,14 +22721,14 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..2c89b79dedaeece2a8dffe15b9383b5e
  }
  
  private extension ChatHistoryLocationInput {
-@@ -2126,6 +2139,38 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2126,6 +2141,26 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
              translationState = .single(nil)
          }
          
 +        let precision = TelescriptSettings.observe(context.account)
 +        |> map { $0.timePrecision }
 +        |> distinctUntilChanged
-+        let telescriptRows: Signal<([TelescriptRow], TelescriptTimePrecision), NoError>
++        let telescriptRows: Signal<([TelescriptHistory], TelescriptTimePrecision, [MessageId: Int32]), NoError>
 +        let regularHistory: Bool
 +        switch subject {
 +        case nil, .message:
@@ -21696,30 +22737,18 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..2c89b79dedaeece2a8dffe15b9383b5e
 +            regularHistory = false
 +        }
 +        if rotated, mode == .bubbles, case .default = source, regularHistory, tag == nil, let peerId = chatLocation.peerId {
-+            let selection = ValuePromise<TelescriptSelection?>(nil, ignoreRepeated: true)
 +            let records = TelescriptHistory.inlineHistory(context.account, peerId: peerId, threadId: chatLocation.threadId)
-+            telescriptRows = combineLatest(records, selection.get(), precision)
-+            |> map { history, selected, timePrecision -> ([TelescriptRow], TelescriptTimePrecision) in
-+                let rows = history.map { record in
-+                    let id = record.messageId
-+                    let count = record.edits.count
-+                    let page = selected.flatMap { $0.id == id && $0.page <= count ? $0.page : nil } ?? 0
-+                    return TelescriptRow(record: record, page: page, precision: timePrecision, advance: {
-+                        selection.set(page >= count ? nil : TelescriptSelection(id: id, page: page + 1))
-+                    })
-+                }
-+                return (rows, timePrecision)
-+            }
++            telescriptRows = combineLatest(records, precision, TelescriptReactions.observe(context.account, peerId: peerId))
 +        } else {
-+            telescriptRows = precision |> map { value -> ([TelescriptRow], TelescriptTimePrecision) in
-+                return ([], value)
++            telescriptRows = precision |> map { value -> ([TelescriptHistory], TelescriptTimePrecision, [MessageId: Int32]) in
++                return ([], value, [:])
 +            }
 +        }
 +
          let promises = combineLatest(
              self.historyAppearsClearedPromise.get(),
              self.pendingUnpinnedAllMessagesPromise.get(),
-@@ -2133,7 +2178,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2133,7 +2168,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
              self.currentlyPlayingMessageIdPromise.get(),
              self.scrollToMessageIdPromise.get(),
              self.chatHasBotsPromise.get(),
@@ -21729,17 +22758,17 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..2c89b79dedaeece2a8dffe15b9383b5e
          )
          
          let contentSettings = self.context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.ContentSettings())
-@@ -2247,7 +2293,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2247,7 +2283,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
              contentSettings |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_contentSettings")
          ) |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_firstChatHistoryTransition")).startStrict(next: { [weak self] update, chatPresentationData, selectedMessages, updatingMedia, networkType, preferredStoryHighQuality, animatedEmojiAndGiftStickers, additionalAnimatedEmojiStickers, customChannelDiscussionReadState, customThreadOutgoingReadState, availableReactions, availableMessageEffects, savedMessageTags, defaultReaction, accountPeer, accountCountry, suggestAudioTranscription, promises, topicAuthorId, translationState, maxReadStoryId, recommendedChannels, audioTranscriptionTrial, chatThemes, deviceContactsNumbers, contentSettings in
              let (animatedEmojiStickers, premiumGiftStickers, tonGiftStickers) = animatedEmojiAndGiftStickers
 -            let (historyAppearsCleared, pendingUnpinnedAllMessages, pendingRemovedMessages, currentlyPlayingMessageIdAndType, scrollToMessageId, chatHasBots, allAdMessages) = promises
 +            let (historyAppearsCleared, pendingUnpinnedAllMessages, pendingRemovedMessages, currentlyPlayingMessageIdAndType, scrollToMessageId, chatHasBots, allAdMessages, historyDisplay) = promises
-+            let (rows, timePrecision) = historyDisplay
++            let (rows, timePrecision, localReactions) = historyDisplay
              
              if measure_isFirstTime {
                  measure_isFirstTime = false
-@@ -2491,7 +2538,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2491,7 +2528,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                  
                  let isSuspiciousPeer = (data.cachedData as? CachedUserData)?.isSuspiciousPeer ?? false
                  
@@ -21748,15 +22777,27 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..2c89b79dedaeece2a8dffe15b9383b5e
                  
                  var includeEmbeddedSavedChatInfo = false
                  if case let .replyThread(message) = chatLocation, message.peerId == context.account.peerId, !rotated {
-@@ -2564,6 +2611,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2564,6 +2601,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                      skipViewOnceMedia: mode != .bubbles,
                      pendingUnpinnedAllMessages: pendingUnpinnedAllMessages,
                      pendingRemovedMessages: pendingRemovedMessages,
-+                    telescriptRows: rows.filter { !update.4.contains($0.record.messageId) && update.3?.contains($0.record.sentAt) != true },
++                    telescriptReactions: localReactions,
++                    telescriptRows: rows.filter { !update.4.contains($0.messageId) && update.3?.contains($0.sentAt) != true },
                      associatedData: associatedData,
                      updatingMedia: updatingMedia,
                      customChannelDiscussionReadState: customChannelDiscussionReadState,
-@@ -4317,7 +4365,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -4310,6 +4349,10 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+     public func forEachVisibleMessageItemNode(_ f: (ChatMessageItemView) -> Void) {
+         self.forEachVisibleItemNode { itemNode in
+             if let itemNode = itemNode as? ChatMessageItemView {
++                // Archived bubbles must not generate read receipts or view increments.
++                if itemNode.item?.message.attributes.contains(where: { ($0 as? TelescriptDisplayAttribute)?.record?.deleted != nil }) == true {
++                    return
++                }
+                 f(itemNode)
+             }
+         }
+@@ -4317,7 +4360,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
      
      public func latestMessageInCurrentHistoryView() -> EngineMessage? {
          if let historyView = self.historyView {
@@ -21765,7 +22806,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..2c89b79dedaeece2a8dffe15b9383b5e
                  if case let .MessageEntry(message, _, _, _, _, _) = firstEntry {
                      return EngineMessage(message)
                  }
-@@ -4343,8 +4391,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -4343,8 +4386,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
      
      public func messageInCurrentHistoryView(after messageId: EngineMessage.Id) -> EngineMessage? {
          if let historyView = self.historyView {
@@ -21776,7 +22817,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..2c89b79dedaeece2a8dffe15b9383b5e
                  if case let .MessageEntry(message, _, _, _, _, _) = nextEntry {
                      return EngineMessage(message)
                  } else if case let .MessageGroupEntry(_, messages, _) = nextEntry, let firstMessage = messages.first {
-@@ -4357,8 +4405,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -4357,8 +4400,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
  
      public func messageInCurrentHistoryView(before messageId: EngineMessage.Id) -> EngineMessage? {
          if let historyView = self.historyView {
@@ -21787,7 +22828,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..2c89b79dedaeece2a8dffe15b9383b5e
                  if case let .MessageEntry(message, _, _, _, _, _) = nextEntry {
                      return EngineMessage(message)
                  } else if case let .MessageGroupEntry(_, messages, _) = nextEntry, let firstMessage = messages.first {
-@@ -4514,7 +4562,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -4514,7 +4557,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                  }
              }
              
@@ -21796,7 +22837,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..2c89b79dedaeece2a8dffe15b9383b5e
              
              var hasReachedLimits = false
              if case let .customChatContents(customChatContents) = self.subject, let messageLimit = customChatContents.messageLimit {
-@@ -5043,7 +5091,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -5043,7 +5086,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                      strongSelf._initialData.set(.single(ChatHistoryCombinedInitialData(initialData: transition.initialData, buttonKeyboardMessage: transition.keyboardButtonsMessage, cachedData: transition.cachedData, cachedDataMessages: transition.cachedDataMessages, readStateData: transition.readStateData)))
                  }
                  strongSelf._cachedPeerDataAndMessages.set(.single((transition.cachedData, transition.cachedDataMessages)))
