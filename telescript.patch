@@ -19415,10 +19415,37 @@ index ec5ffb65847fdc1d46f9c4e9a0e547243f10eecf..e0afa42b2a236a325f13c556ef0d639a
  "NSPhotoLibraryUsageDescription" = "Bu bizga galereyangizdan rasm va videolaringizni ulasha olishingiz uchun kerak.";
  "NSPhotoLibraryAddUsageDescription" = "Bu bizga rasm va videolaringizni galereyangizga saqlay olishingiz uchun kerak.";
 diff --git a/build-system/GenerateStrings/GenerateStrings.py b/build-system/GenerateStrings/GenerateStrings.py
-index e10ff2b8a797200c6027b3310f66f5cf61000d4c..00e881320eb98781364c458ae4dc8473d23bfee7 100644
+index e10ff2b8a797200c6027b3310f66f5cf61000d4c..6668d3bf4513d11a025d28eab734157b0a2d7e5f 100644
 --- a/build-system/GenerateStrings/GenerateStrings.py
 +++ b/build-system/GenerateStrings/GenerateStrings.py
-@@ -484,6 +484,19 @@ static NSString * _Nonnull getSingle(_PresentationStrings * _Nullable strings, N
+@@ -5,7 +5,6 @@
+ import argparse
+ import sys
+ import re
+-import codecs
+ import struct
+ 
+ from typing import Dict, List
+@@ -27,16 +26,8 @@ def _get_content(filename: str):
+ 
+ 
+ def _get_content_from_file(filename: str, encoding: str):
+-    f = open(filename, 'rb')
+-    try:
+-        f = codecs.open(filename, 'r', encoding=encoding)
+-        return f.read()
+-    except IOError as e:
+-        print("Error opening file %s with encoding %s: %s" % (filename, encoding, e.message))
+-    except Exception as e:
+-        print("Unhandled exception: %s" % e)
+-    finally:
+-        f.close()
++    with open(filename, 'r', encoding=encoding, newline='') as source:
++        return source.read()
+ 
+ 
+ def parse_strings(filename: str):
+@@ -484,6 +475,19 @@ static NSString * _Nonnull getSingle(_PresentationStrings * _Nullable strings, N
              *isFound = true;
          }
      }
@@ -21246,10 +21273,26 @@ index 31b6b81cf3b38d872701af5615833103bfb24715..37d5e39386c8cc285cf4e502ef255084
                          status: status,
                          peerNotificationSettings: peerView.notificationSettings as? TelegramPeerNotificationSettings,
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
-index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..858c8cea09616a95c31e5c0535964a89b89c71fc 100644
+index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..a3b47832180e1ecdbdfc7a751563ba39dadb0619 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
-@@ -178,6 +178,7 @@ enum PeerInfoSettingsSection {
+@@ -47,7 +47,6 @@ import DeviceAccess
+ import LegacyMediaPickerUI
+ import TelegramNotices
+ import SaveToCameraRoll
+-import PeerInfoUI
+ import ListMessageItem
+ import GalleryData
+ import ChatInterfaceState
+@@ -74,7 +73,6 @@ import EmojiStatusSelectionComponent
+ import AnimationCache
+ import MultiAnimationRenderer
+ import EntityKeyboard
+-import AvatarNode
+ import ComponentFlow
+ import EmojiStatusComponent
+ import ChatTitleView
+@@ -178,6 +176,7 @@ enum PeerInfoSettingsSection {
      case privacyAndSecurity
      case passwordSetup
      case dataAndStorage
@@ -21331,10 +21374,18 @@ index 8bc9fd970b4615ddcea86eb9f4b7848b227c6931..169af96e514f25564eca88d407bb3939
                      guard let self else {
                          return
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
-index fe873b27d659376f4d24fec316805f714ea34d7f..3b40d422e7f2210c1d399df51e8af3886aa9dfb4 100644
+index fe873b27d659376f4d24fec316805f714ea34d7f..5ca8882210de5bcdbaf2ea9f456a20a8805efc0c 100644
 --- a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
-@@ -69,6 +69,10 @@ extension ChatControllerImpl {
+@@ -16,7 +16,6 @@ import TextNodeWithEntities
+ import PremiumUI
+ import TooltipUI
+ import TopMessageReactions
+-import TelegramNotices
+ import PresentationDataUtils
+ import ChatPresentationInterfaceState
+ 
+@@ -69,6 +68,10 @@ extension ChatControllerImpl {
                      if itemList.isEmpty {
                          return
                      }
@@ -21346,10 +21397,26 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..3b40d422e7f2210c1d399df51e8af388
                      break
                  }
 diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
-index 51ea8df48173b5d055124954a6daafd2b450f026..59edb614296f137610f6afc533f8959db718170c 100644
+index 51ea8df48173b5d055124954a6daafd2b450f026..dbd4b645eece1bf79ad5e109b85e14fe3a8bbe9a 100644
 --- a/submodules/TelegramUI/Sources/ChatController.swift
 +++ b/submodules/TelegramUI/Sources/ChatController.swift
-@@ -6049,6 +6049,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -131,7 +131,6 @@ import ChatEmptyNode
+ import ChatMediaInputStickerGridItem
+ import AdsInfoScreen
+ import MessageUI
+-import PhoneNumberFormat
+ import OwnershipTransferController
+ import OldChannelsController
+ import BrowserUI
+@@ -139,7 +138,6 @@ import NotificationPeerExceptionController
+ import AdsReportScreen
+ import AdUI
+ import ChatMessagePaymentAlertController
+-import TelegramCallsUI
+ import QuickShareScreen
+ import PostSuggestionsSettingsScreen
+ import PromptUI
+@@ -6049,6 +6047,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          controllerInteraction.enableFullTranslucency = context.sharedContext.energyUsageSettings.fullTranslucency
          
          self.controllerInteraction = controllerInteraction
@@ -21363,7 +21430,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..59edb614296f137610f6afc533f8959d
          controllerInteraction.feedMentionTapped = { [weak self] messageId in
              self?.chatDisplayNode.historyNode.beginFeedVisitAction(.openLink(.inApp), messageId: messageId)
          }
-@@ -6122,6 +6129,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6122,6 +6127,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                                  strongSelf.push(statsController)
                              })))
                          }
@@ -21373,7 +21440,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..59edb614296f137610f6afc533f8959d
                          items.append(.action(ContextMenuActionItem(text: strongSelf.presentationData.strings.Conversation_Search, icon: { theme in
                              return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Search"), color: theme.actionSheet.primaryTextColor)
                          }, action: { _, f in
-@@ -6372,6 +6382,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6372,6 +6380,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                              })))
                          }
                          
@@ -21383,7 +21450,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..59edb614296f137610f6afc533f8959d
                          items.append(.action(ContextMenuActionItem(text: strongSelf.presentationData.strings.Conversation_Search, icon: { theme in
                              return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Search"), color: theme.actionSheet.primaryTextColor)
                          }, action: { _, f in
-@@ -11576,3 +11589,36 @@ extension ChatControllerImpl {
+@@ -11576,3 +11587,36 @@ extension ChatControllerImpl {
          })
      }
  }
@@ -21519,10 +21586,26 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..18dae26fd4ed6b11456325faaa4dc357
          if let subject, case .pinnedMessages = subject {
          } else {
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
-index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe48aa72318 100644
+index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..2c89b79dedaeece2a8dffe15b9383b5e6c8b42e6 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
-@@ -90,6 +90,9 @@ enum ChatHistoryViewUpdate {
+@@ -14,7 +14,6 @@ import Emoji
+ import AppBundle
+ import ItemListUI
+ import ListMessageItem
+-import AccountContext
+ import ChatInterfaceState
+ import ChatListUI
+ import ComponentFlow
+@@ -35,7 +34,6 @@ import ChatMessageItemView
+ import ChatMessageItemCommon
+ import ChatMessageBubbleItemNode
+ import ChatMessageTransitionNode
+-import ChatControllerInteraction
+ import DustEffect
+ import UrlHandling
+ import TextFormat
+@@ -90,6 +88,9 @@ enum ChatHistoryViewUpdate {
  struct ChatHistoryView {
      let originalView: MessageHistoryView
      let filteredEntries: [ChatHistoryEntry]
@@ -21532,7 +21615,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
      let associatedData: ChatMessageItemAssociatedData
      let lastHeaderId: Int64
      let id: Int32
-@@ -180,18 +183,23 @@ struct ChatHistoryListViewTransition {
+@@ -180,18 +181,23 @@ struct ChatHistoryListViewTransition {
  }
  
  private func maxMessageIndexForEntries(_ view: ChatHistoryView, indexRange: (Int, Int)) -> (incoming: MessageIndex?, overall: MessageIndex?) {
@@ -21558,7 +21641,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
          }
      }
      for i in (0 ..< view.originalView.entries.count).reversed() {
-@@ -278,6 +286,9 @@ private func mappedInsertEntries(context: AccountContext, chatLocation: ChatLoca
+@@ -278,6 +284,9 @@ private func mappedInsertEntries(context: AccountContext, chatLocation: ChatLoca
                          item = ListMessageItem(presentationData: presentationData, systemStyle: systemStyle, context: context, chatLocation: chatLocation, interaction: ListMessageItemInteraction(controllerInteraction: controllerInteraction), message: messages[0].0, selection: .none, displayHeader: false)
                  }
                  return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
@@ -21568,7 +21651,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
              case let .UnreadEntry(_, presentationData):
                  return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatUnreadItem(index: entry.entry.index, presentationData: presentationData, controllerInteraction: controllerInteraction, context: context), directionHint: entry.directionHint)
              case let .ReplyCountEntry(_, isComments, count, presentationData):
-@@ -333,6 +344,9 @@ private func mappedUpdateEntries(context: AccountContext, chatLocation: ChatLoca
+@@ -333,6 +342,9 @@ private func mappedUpdateEntries(context: AccountContext, chatLocation: ChatLoca
                          item = ListMessageItem(presentationData: presentationData, systemStyle: systemStyle, context: context, chatLocation: chatLocation, interaction: ListMessageItemInteraction(controllerInteraction: controllerInteraction), message: messages[0].0, selection: .none, displayHeader: false)
                  }
                  return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
@@ -21578,7 +21661,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
              case let .UnreadEntry(_, presentationData):
                  return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatUnreadItem(index: entry.entry.index, presentationData: presentationData, controllerInteraction: controllerInteraction, context: context), directionHint: entry.directionHint)
              case let .ReplyCountEntry(_, isComments, count, presentationData):
-@@ -395,7 +409,8 @@ private func extractAssociatedData(
+@@ -395,7 +407,8 @@ private func extractAssociatedData(
      isInline: Bool,
      showSensitiveContent: Bool,
      isSuspiciousPeer: Bool,
@@ -21588,7 +21671,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
  ) -> ChatMessageItemAssociatedData {
      var automaticDownloadPeerId: EnginePeer.Id?
      var automaticMediaDownloadPeerType: MediaAutoDownloadPeerType = .channel
-@@ -456,7 +471,7 @@ private func extractAssociatedData(
+@@ -456,7 +469,7 @@ private func extractAssociatedData(
          automaticDownloadPeerId = message.peerId
      }
      
@@ -21597,7 +21680,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
  }
  
  private extension ChatHistoryLocationInput {
-@@ -2126,6 +2141,38 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2126,6 +2139,38 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
              translationState = .single(nil)
          }
          
@@ -21636,7 +21719,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
          let promises = combineLatest(
              self.historyAppearsClearedPromise.get(),
              self.pendingUnpinnedAllMessagesPromise.get(),
-@@ -2133,7 +2180,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2133,7 +2178,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
              self.currentlyPlayingMessageIdPromise.get(),
              self.scrollToMessageIdPromise.get(),
              self.chatHasBotsPromise.get(),
@@ -21646,7 +21729,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
          )
          
          let contentSettings = self.context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.ContentSettings())
-@@ -2247,7 +2295,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2247,7 +2293,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
              contentSettings |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_contentSettings")
          ) |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_firstChatHistoryTransition")).startStrict(next: { [weak self] update, chatPresentationData, selectedMessages, updatingMedia, networkType, preferredStoryHighQuality, animatedEmojiAndGiftStickers, additionalAnimatedEmojiStickers, customChannelDiscussionReadState, customThreadOutgoingReadState, availableReactions, availableMessageEffects, savedMessageTags, defaultReaction, accountPeer, accountCountry, suggestAudioTranscription, promises, topicAuthorId, translationState, maxReadStoryId, recommendedChannels, audioTranscriptionTrial, chatThemes, deviceContactsNumbers, contentSettings in
              let (animatedEmojiStickers, premiumGiftStickers, tonGiftStickers) = animatedEmojiAndGiftStickers
@@ -21656,7 +21739,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
              
              if measure_isFirstTime {
                  measure_isFirstTime = false
-@@ -2491,7 +2540,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2491,7 +2538,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                  
                  let isSuspiciousPeer = (data.cachedData as? CachedUserData)?.isSuspiciousPeer ?? false
                  
@@ -21665,7 +21748,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
                  
                  var includeEmbeddedSavedChatInfo = false
                  if case let .replyThread(message) = chatLocation, message.peerId == context.account.peerId, !rotated {
-@@ -2564,6 +2613,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2564,6 +2611,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                      skipViewOnceMedia: mode != .bubbles,
                      pendingUnpinnedAllMessages: pendingUnpinnedAllMessages,
                      pendingRemovedMessages: pendingRemovedMessages,
@@ -21673,7 +21756,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
                      associatedData: associatedData,
                      updatingMedia: updatingMedia,
                      customChannelDiscussionReadState: customChannelDiscussionReadState,
-@@ -4317,7 +4367,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -4317,7 +4365,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
      
      public func latestMessageInCurrentHistoryView() -> EngineMessage? {
          if let historyView = self.historyView {
@@ -21682,7 +21765,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
                  if case let .MessageEntry(message, _, _, _, _, _) = firstEntry {
                      return EngineMessage(message)
                  }
-@@ -4343,8 +4393,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -4343,8 +4391,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
      
      public func messageInCurrentHistoryView(after messageId: EngineMessage.Id) -> EngineMessage? {
          if let historyView = self.historyView {
@@ -21693,7 +21776,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
                  if case let .MessageEntry(message, _, _, _, _, _) = nextEntry {
                      return EngineMessage(message)
                  } else if case let .MessageGroupEntry(_, messages, _) = nextEntry, let firstMessage = messages.first {
-@@ -4357,8 +4407,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -4357,8 +4405,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
  
      public func messageInCurrentHistoryView(before messageId: EngineMessage.Id) -> EngineMessage? {
          if let historyView = self.historyView {
@@ -21704,7 +21787,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
                  if case let .MessageEntry(message, _, _, _, _, _) = nextEntry {
                      return EngineMessage(message)
                  } else if case let .MessageGroupEntry(_, messages, _) = nextEntry, let firstMessage = messages.first {
-@@ -4514,7 +4564,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -4514,7 +4562,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                  }
              }
              
@@ -21713,7 +21796,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
              
              var hasReachedLimits = false
              if case let .customChatContents(customChatContents) = self.subject, let messageLimit = customChatContents.messageLimit {
-@@ -5043,7 +5093,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -5043,7 +5091,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                      strongSelf._initialData.set(.single(ChatHistoryCombinedInitialData(initialData: transition.initialData, buttonKeyboardMessage: transition.keyboardButtonsMessage, cachedData: transition.cachedData, cachedDataMessages: transition.cachedDataMessages, readStateData: transition.readStateData)))
                  }
                  strongSelf._cachedPeerDataAndMessages.set(.single((transition.cachedData, transition.cachedDataMessages)))
@@ -21723,10 +21806,18 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..dc5aad51a2af32bec3b7fff95aa3ffe4
                  if case let .customChatContents(customChatContents) = strongSelf.subject, let messageLimit = customChatContents.messageLimit {
                      hasReachedLimits = transition.historyView.originalView.entries.count >= messageLimit
 diff --git a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
-index 43adb0dd86aca259958daf4f835bc24383ff683d..eb9915742806e62bf85026f2c95ba9ab03616200 100644
+index 43adb0dd86aca259958daf4f835bc24383ff683d..5bc79d636fbd4dc2d0c5843a92206eef1d9647b8 100644
 --- a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
 +++ b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
-@@ -960,9 +960,10 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
+@@ -3,7 +3,6 @@ import UIKit
+ import TelegramCore
+ import AsyncDisplayKit
+ import Display
+-import UIKit
+ import SwiftSignalKit
+ import MobileCoreServices
+ import TelegramVoip
+@@ -960,9 +959,10 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
          return (data, updatingMessageMedia, infoSummaryData, appConfig, isMessageRead, messageViewsPrivacyTips, availableReactions, translationSettings, loggingSettings, notificationSoundList, accountPeer)
      }
      
@@ -21735,11 +21826,11 @@ index 43adb0dd86aca259958daf4f835bc24383ff683d..eb9915742806e62bf85026f2c95ba9ab
      |> deliverOnMainQueue
 -    |> map { [context] data, updatingMessageMedia, infoSummaryData, appConfig, isMessageRead, messageViewsPrivacyTips, availableReactions, translationSettings, loggingSettings, notificationSoundList, accountPeer -> ContextController.Items in
 +    |> map { [context] menuData, settings -> ContextController.Items in
-+        let (data, updatingMessageMedia, infoSummaryData, appConfig, isMessageRead, messageViewsPrivacyTips, availableReactions, translationSettings, loggingSettings, notificationSoundList, accountPeer) = menuData
++        let (data, updatingMessageMedia, infoSummaryData, appConfig, isMessageRead, _, availableReactions, translationSettings, loggingSettings, notificationSoundList, accountPeer) = menuData
          let isPremium = accountPeer?.isPremium ?? false
  
          var actions: [ContextMenuItem] = []
-@@ -2381,7 +2382,7 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
+@@ -2381,7 +2381,7 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
              if !actions.isEmpty {
                  actions.insert(.separator, at: 0)
              }
@@ -21748,7 +21839,7 @@ index 43adb0dd86aca259958daf4f835bc24383ff683d..eb9915742806e62bf85026f2c95ba9ab
          }
          
          if showsBubblelessInfoRows {
-@@ -2395,7 +2396,7 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
+@@ -2395,7 +2395,7 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
              let infoRows: [ContextMenuItem] = chatMessageBubblelessMenuInfoRows(hasAuthor: authorTitle != nil, editedRowShowsSentTime: editedRowShowsSentTime).map { row in
                  switch row {
                  case .sent:
@@ -21757,7 +21848,7 @@ index 43adb0dd86aca259958daf4f835bc24383ff683d..eb9915742806e62bf85026f2c95ba9ab
                  case .author:
                      return .custom(ChatReadReportContextItem(context: context, message: message, hasReadReports: false, info: .author(authorTitle ?? ""), usesInfoRowMetrics: true, stats: noStats, action: nil), false)
                  }
-@@ -3385,16 +3386,18 @@ final class ChatReadReportContextItem: ContextMenuCustomItem {
+@@ -3385,16 +3385,18 @@ final class ChatReadReportContextItem: ContextMenuCustomItem {
      fileprivate let message: EngineRawMessage
      fileprivate let hasReadReports: Bool
      fileprivate let info: Info?
@@ -21777,7 +21868,7 @@ index 43adb0dd86aca259958daf4f835bc24383ff683d..eb9915742806e62bf85026f2c95ba9ab
          self.info = info
          self.usesInfoRowMetrics = usesInfoRowMetrics
          self.stats = stats
-@@ -3617,6 +3620,13 @@ private final class ChatReadReportContextItemNode: ASDisplayNode, ContextMenuCus
+@@ -3617,6 +3619,13 @@ private final class ChatReadReportContextItemNode: ASDisplayNode, ContextMenuCus
      private var validLayout: (calculatedWidth: CGFloat, maximumWidth: CGFloat?, size: CGSize)?
  
      private func timestampText(_ timestamp: Int32, today: @escaping (String) -> String, yesterday: @escaping (String) -> String, date: @escaping (String) -> String) -> String {
